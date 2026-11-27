@@ -200,9 +200,17 @@ class PlotterGUI:
         self._suppress_slider_trace = False
         self.saved_defaults = load_defaults()  # Load persistent defaults
 
+        # Info-icon popup state (click a param's "i" icon to see its description)
+        self._info_icons = []
+        self._info_popup = None
+        self._info_popup_owner = None
+
         # Build UI
         self._build_layout()
         self._discover_and_populate()
+
+        # Close any open info popup when clicking elsewhere in the app
+        self.root.bind_all("<Button-1>", self._on_global_click, add="+")
 
     # --------------------------------------------------------------------------
     # Styles
@@ -406,6 +414,21 @@ class PlotterGUI:
         # Rebuild parameter widgets (uses saved defaults if available)
         self._build_param_widgets(info.get("parameters", []))
 
+        # Restore last-used input/output file paths for this converter
+        filename = self.current_converter["filename"]
+        saved = self.saved_defaults.get(filename, {})
+        last_input = saved.get("_last_input_path", "")
+        last_output = saved.get("_last_output_path", "")
+
+        if last_input and os.path.isfile(last_input):
+            self.input_var.set(last_input)
+            self._load_preview(last_input)
+        else:
+            self.input_var.set("")
+            self._preview_message("No image selected")
+
+        self.output_var.set(last_output if last_output else "")
+
     def _load_illustration(self, path):
         """Load converter illustration image."""
         if path and os.path.isfile(path):
@@ -442,6 +465,10 @@ class PlotterGUI:
         return param["default"]
 
     def _build_param_widgets(self, params):
+        # Close any open info popup and forget its icon (about to be destroyed)
+        self._close_info_popup()
+        self._info_icons = []
+
         # Destroy old widgets
         for child in self.params_inner.winfo_children():
             child.destroy()
@@ -472,20 +499,21 @@ class PlotterGUI:
             if p.get("type") == "bool":
                 bool_var = tk.BooleanVar(value=bool(effective_default))
 
-                # Checkbox spanning the slider+entry columns
+                # Label, info icon, then tickbox - in that order
                 label_text = p.get("label", p["name"])
-                cb = ttk.Checkbutton(
-                    self.params_inner, text=label_text,
-                    variable=bool_var
-                )
-                cb.grid(row=row, column=0, columnspan=2, sticky="w", pady=3, padx=(0, 8))
+                name_frame = ttk.Frame(self.params_inner)
+                name_frame.grid(row=row, column=0, columnspan=2, sticky="w", pady=3, padx=(0, 8))
 
-                # Optional description as dim label in the unit column
+                ttk.Label(name_frame, text=label_text).pack(side="left")
+
+                # Info icon -> click to see the description in a popup
                 desc = p.get("description", "")
                 if desc:
-                    ttk.Label(self.params_inner, text=desc,
-                              style="Dim.TLabel").grid(
-                        row=row, column=2, columnspan=2, sticky="w", padx=(2, 0))
+                    icon = self._make_info_icon(name_frame, desc)
+                    icon.pack(side="left", padx=(4, 0))
+
+                cb = ttk.Checkbutton(name_frame, variable=bool_var)
+                cb.pack(side="left", padx=(8, 0))
 
                 # Store: (param_info, entry_var=None, slider=None, var=BooleanVar)
                 self.param_widgets.append((p, None, None, bool_var))
@@ -496,10 +524,16 @@ class PlotterGUI:
             # ==============================================================
             var = tk.DoubleVar(value=effective_default)
 
-            # Label
+            # Label (+ info icon, if a description is provided)
             label_text = p.get("label", p["name"])
-            ttk.Label(self.params_inner, text=label_text).grid(
-                row=row, column=0, sticky="w", pady=3, padx=(0, 8))
+            name_frame = ttk.Frame(self.params_inner)
+            name_frame.grid(row=row, column=0, sticky="w", pady=3, padx=(0, 8))
+            name_frame.columnconfigure(1, weight=0)
+            ttk.Label(name_frame, text=label_text).grid(row=0, column=0, sticky="w")
+            desc = p.get("description", "")
+            if desc:
+                icon = self._make_info_icon(name_frame, desc)
+                icon.grid(row=0, column=1, sticky="w", padx=(4, 0))
 
             # Slider
             p_min = p.get("min", 0)
@@ -580,6 +614,69 @@ class PlotterGUI:
                 return f"{value:.2f}"
 
     # --------------------------------------------------------------------------
+    # Info-icon popups (click "i" next to a parameter name to see its description)
+    # --------------------------------------------------------------------------
+
+    def _make_info_icon(self, parent, text):
+        """Create (but do not place) a small clickable info icon that shows
+        `text` in a popup when clicked. Caller places it with grid() or pack()."""
+        icon = tk.Label(
+            parent, text="ⓘ", bg=self.DARK, fg=self.ACCENT,
+            font=("Segoe UI", 9, "bold"), cursor="hand2"
+        )
+        icon.bind("<Button-1>", lambda e, w=icon, d=text: self._toggle_info_popup(w, d))
+        self._info_icons.append(icon)
+        return icon
+
+    def _toggle_info_popup(self, icon_widget, text):
+        """Show/hide the description popup for the clicked info icon."""
+        was_open_for_this_icon = self._close_info_popup() == icon_widget
+        if was_open_for_this_icon:
+            return  # Clicking the same icon again just closes it
+
+        popup = tk.Toplevel(self.root)
+        popup.wm_overrideredirect(True)
+        try:
+            popup.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+
+        x = icon_widget.winfo_rootx()
+        y = icon_widget.winfo_rooty() + icon_widget.winfo_height() + 2
+        popup.wm_geometry(f"+{x}+{y}")
+
+        frame = tk.Frame(
+            popup, bg=self.PANEL, highlightbackground=self.ACCENT, highlightthickness=1
+        )
+        frame.pack()
+        tk.Label(
+            frame, text=text, bg=self.PANEL, fg=self.FG, font=("Segoe UI", 9),
+            wraplength=260, justify="left", padx=8, pady=6
+        ).pack()
+
+        self._info_popup = popup
+        self._info_popup_owner = icon_widget
+
+    def _close_info_popup(self):
+        """Destroy the currently open info popup, if any. Returns its owner icon."""
+        owner = self._info_popup_owner
+        if self._info_popup is not None:
+            try:
+                self._info_popup.destroy()
+            except tk.TclError:
+                pass
+        self._info_popup = None
+        self._info_popup_owner = None
+        return owner
+
+    def _on_global_click(self, event):
+        """Close the info popup when clicking anywhere except an info icon
+        (the icon's own click handler manages opening/closing/toggling)."""
+        if event.widget in self._info_icons:
+            return
+        self._close_info_popup()
+
+    # --------------------------------------------------------------------------
     # Defaults: save and reset
     # --------------------------------------------------------------------------
 
@@ -596,6 +693,11 @@ class PlotterGUI:
                 param_values[param_info["name"]] = "true" if var.get() else "false"
             else:
                 param_values[param_info["name"]] = entry_var.get().strip()
+
+        # Remember the input/output file paths too (keyed with a leading
+        # underscore so they never collide with a converter's param names)
+        param_values["_last_input_path"] = self.input_var.get().strip()
+        param_values["_last_output_path"] = self.output_var.get().strip()
 
         self.saved_defaults[filename] = param_values
         save_defaults(self.saved_defaults)
