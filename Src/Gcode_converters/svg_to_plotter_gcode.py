@@ -123,6 +123,14 @@ CONVERTER_INFO = {
             "description": "Aspect ratio multiplier compared to original image. 1.0 keeps the original aspect ratio."
         },
         {
+            "name": "keep_svg_size",
+            "flag": "--keep-svg-size",
+            "type": "bool",
+            "default": False,
+            "label": "Keep SVG Real Size",
+            "description": "Output at the SVG's actual physical size (its declared mm/cm/in/px dimensions), ignoring Output Width and Height Scale."
+        },
+        {
             "name": "origin_x",
             "flag": "--origin-x",
             "type": "float",
@@ -1276,7 +1284,10 @@ def postprocess_gcode(raw_gcode_path, output_path, args):
     output_lines.append(f"; Z speed: {args.z_speed} mm/min")
     output_lines.append(f"; Pen down Z: {args.pen_down_z} mm")
     output_lines.append(f"; Pen up Z: {args.pen_up_z} mm")
-    output_lines.append(f"; Target width: {args.width_mm} mm | Height scale: {args.height_scale}")
+    if args.keep_svg_size:
+        output_lines.append("; Scale: 1:1 (SVG real size)")
+    else:
+        output_lines.append(f"; Target width: {args.width_mm} mm | Height scale: {args.height_scale}")
     if args.origin_x != 0.0 or args.origin_y != 0.0:
         output_lines.append(f"; Origin offset: ({args.origin_x}, {args.origin_y}) mm")
     if args.color_coded:
@@ -1309,6 +1320,26 @@ def postprocess_gcode(raw_gcode_path, output_path, args):
     current_segment = []
     pen_active = False   # tracks laser on/off in raw gcode
 
+    # svg2gcode emits modal G-code: an axis is omitted when it hasn't
+    # changed from the previous line. We track absolute position here,
+    # in original file order, and resolve every stored move to explicit
+    # X and Y so later segment reordering (optimize_travel_order) can't
+    # silently inherit the wrong axis value from an unrelated segment.
+    re_x_val = re.compile(r'X\s*(-?\d+\.?\d*)', re.IGNORECASE)
+    re_y_val = re.compile(r'Y\s*(-?\d+\.?\d*)', re.IGNORECASE)
+    last_x = 0.0
+    last_y = 0.0
+
+    def resolve_xy(text):
+        nonlocal last_x, last_y
+        mx = re_x_val.search(text)
+        my = re_y_val.search(text)
+        if mx:
+            last_x = float(mx.group(1))
+        if my:
+            last_y = float(my.group(1))
+        return last_x, last_y, (mx is not None or my is not None)
+
     for line in raw_lines:
         line = line.strip()
         if not line:
@@ -1339,18 +1370,16 @@ def postprocess_gcode(raw_gcode_path, output_path, args):
 
         # G0 = rapid/travel move (pen is up, travelling to next path start)
         if re_g0.match(line):
-            coords = re_coord.findall(line)
-            if coords:
-                coord_str = " ".join(coords)
-                current_segment.append(f"G0 {coord_str} F{args.travel_speed}")
+            x, y, had_coord = resolve_xy(line)
+            if had_coord:
+                current_segment.append(f"G0 X{x:.4f} Y{y:.4f} F{args.travel_speed}")
             continue
 
         # G1 = drawing move
         if re_g1.match(line):
-            coords = re_coord.findall(line)
-            if coords:
-                coord_str = " ".join(coords)
-                current_segment.append(f"G1 {coord_str} F{args.draw_speed}")
+            x, y, had_coord = resolve_xy(line)
+            if had_coord:
+                current_segment.append(f"G1 X{x:.4f} Y{y:.4f} F{args.draw_speed}")
             continue
 
         # Bare coordinate lines (continuation G1)
@@ -1358,10 +1387,9 @@ def postprocess_gcode(raw_gcode_path, output_path, args):
             clean = re_s_value.sub('', line)
             clean = re_f_value.sub('', clean).strip()
             if clean:
-                coords = re_coord.findall(clean)
-                if coords:
-                    coord_str = " ".join(coords)
-                    current_segment.append(f"G1 {coord_str} F{args.draw_speed}")
+                x, y, had_coord = resolve_xy(clean)
+                if had_coord:
+                    current_segment.append(f"G1 X{x:.4f} Y{y:.4f} F{args.draw_speed}")
             continue
 
     # Don't forget the last segment if file ended without M5
@@ -1405,11 +1433,18 @@ def postprocess_gcode(raw_gcode_path, output_path, args):
         raw_height = y_max - y_min
         print(f"  Raw G-code extent: {raw_width:.2f} x {raw_height:.2f} (svg2gcode units)")
 
-        # Compute scale to fit desired width, preserving aspect ratio
-        rescale_x = args.width_mm / raw_width
-        rescale_y = rescale_x * args.height_scale
+        if args.keep_svg_size:
+            # svg2gcode's raw units are already mm (see get_svg_dimensions), so a
+            # 1:1 rescale reproduces the SVG's own physical size exactly.
+            rescale_x = 1.0
+            rescale_y = 1.0
+            print("  Keep SVG Real Size enabled: ignoring Output Width / Height Scale")
+        else:
+            # Compute scale to fit desired width, preserving aspect ratio
+            rescale_x = args.width_mm / raw_width
+            rescale_y = rescale_x * args.height_scale
 
-        output_width_mm = args.width_mm
+        output_width_mm = raw_width * rescale_x
         output_height_mm = raw_height * rescale_y
 
         print(f"  Rescale factors: X={rescale_x:.4f}  Y={rescale_y:.4f}")
@@ -1545,7 +1580,8 @@ def convert(args):
         # relative to the drawing. Use viewBox width as reference:
         #   spacing_fraction = desired_mm / width_mm (fraction of output width)
         #   hatch_svg = spacing_fraction * viewBox_w
-        hatch_spacing_svg = args.hatch_spacing * svg_vb_w / args.width_mm
+        effective_width_mm = svg_width_mm if args.keep_svg_size else args.width_mm
+        hatch_spacing_svg = args.hatch_spacing * svg_vb_w / effective_width_mm
         print(f"Hatch spacing: {args.hatch_spacing} mm -> {hatch_spacing_svg:.2f} SVG units")
         processed_svg = apply_hatch_fill(
             processed_svg, tmp_dir,
@@ -1722,6 +1758,8 @@ Examples:
                         help="Output drawing width in mm (default: 100). Height is computed from aspect ratio.")
     parser.add_argument("--height-scale", type=float, default=1.0, dest="height_scale",
                         help="Height aspect ratio multiplier (default: 1.0 = keep original aspect ratio)")
+    parser.add_argument("--keep-svg-size", type=str, default="false", dest="keep_svg_size",
+                        help="Output at the SVG's real physical size, ignoring --width-mm/--height-scale (default: false)")
     parser.add_argument("--origin-x", type=float, default=0.0, dest="origin_x",
                         help="X origin offset in mm (default: 0)")
     parser.add_argument("--origin-y", type=float, default=0.0, dest="origin_y",
@@ -1748,6 +1786,8 @@ Examples:
         args.hatch_fill = args.hatch_fill.lower() in ("true", "1", "yes")
     if isinstance(args.hatch_crosshatch, str):
         args.hatch_crosshatch = args.hatch_crosshatch.lower() in ("true", "1", "yes")
+    if isinstance(args.keep_svg_size, str):
+        args.keep_svg_size = args.keep_svg_size.lower() in ("true", "1", "yes")
 
     convert(args)
 

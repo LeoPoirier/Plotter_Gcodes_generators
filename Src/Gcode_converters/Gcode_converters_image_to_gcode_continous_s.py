@@ -162,10 +162,16 @@ def generate_gcode(darkness, width, height, frequency, max_amplitude,
 
     total_points = 0
 
+    num_points = int(width * resolution)
+    if num_points < 2:
+        raise ValueError(
+            f"width ({width} mm) x resolution ({resolution} pts/mm) gives only "
+            f"{num_points} point(s) per line; need at least 2. Increase width or resolution."
+        )
+
     for line_idx in range(num_lines):
         y_center = height - (line_idx + 0.5) * line_spacing
         going_right = (line_idx % 2 == 0)
-        num_points = int(width * resolution)
 
         for pt in range(num_points):
             t = pt / (num_points - 1)
@@ -239,15 +245,19 @@ def main():
     print(f"Frequency: {args.frequency} waves/mm | Max amplitude: {args.max_amp} mm")
     print(f"Resolution: {args.resolution} pts/mm ({points_per_line} points/line)")
 
-    gcode = generate_gcode(
-        darkness,
-        width=args.width,
-        height=args.height,
-        frequency=args.frequency,
-        max_amplitude=args.max_amp,
-        feedrate=args.feedrate,
-        resolution=args.resolution
-    )
+    try:
+        gcode = generate_gcode(
+            darkness,
+            width=args.width,
+            height=args.height,
+            frequency=args.frequency,
+            max_amplitude=args.max_amp,
+            feedrate=args.feedrate,
+            resolution=args.resolution
+        )
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
 
     with open(args.output, 'w') as f:
         f.write(gcode)

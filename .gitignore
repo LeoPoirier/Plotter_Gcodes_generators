@@ -3,3 +3,10 @@
 
 # Ignore the default config file
 Src/Gcode_converters/default.conf
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Virtualenv (explicit, belt-and-suspenders)
+.venv/

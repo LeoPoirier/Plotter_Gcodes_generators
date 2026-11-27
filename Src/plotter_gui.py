@@ -32,6 +32,7 @@ Requirements: pillow, numpy  (optional: cairosvg or svglib for SVG preview)
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import subprocess
+import threading
 import json
 import sys
 import os
@@ -831,28 +832,44 @@ class PlotterGUI:
         self.log_text.delete("1.0", tk.END)
         self.log_text.insert(tk.END, f"Running: {self.current_converter['filename']}\n")
         self.log_text.insert(tk.END, f"Command: {' '.join(cmd[1:])}\n\n")
-        self.root.update()
 
+        thread = threading.Thread(
+            target=self._run_worker, args=(cmd, output_path), daemon=True
+        )
+        thread.start()
+
+    def _run_worker(self, cmd, output_path):
+        """Runs the converter subprocess off the main thread so the GUI stays responsive."""
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-            self.log_text.delete("1.0", tk.END)
-            self.log_text.insert(tk.END, result.stdout)
-            if result.returncode != 0:
-                self.log_text.insert(tk.END, "\n--- ERRORS ---\n" + result.stderr)
-                messagebox.showerror("Failed",
-                    "Converter returned an error.\nCheck the log below.")
-            else:
-                # -- Save current values as new defaults --
-                self._save_current_as_defaults()
-                self.log_text.insert(tk.END, "\n[Defaults saved for next session]\n")
-                messagebox.showinfo("Done!", f"G-code saved to:\n{output_path}")
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            self.root.after(0, self._on_run_done, result, output_path)
         except subprocess.TimeoutExpired:
-            messagebox.showerror("Timeout", "Converter took too long (>120s). Aborted.")
+            self.root.after(0, self._on_run_timeout)
         except Exception as e:
-            self.log_text.insert(tk.END, f"Failed to launch:\n{e}")
-            messagebox.showerror("Error", str(e))
-        finally:
-            self.run_btn.config(state="normal", text="Generate G-code")
+            self.root.after(0, self._on_run_failed, e)
+
+    def _on_run_done(self, result, output_path):
+        self.log_text.delete("1.0", tk.END)
+        self.log_text.insert(tk.END, result.stdout)
+        if result.returncode != 0:
+            self.log_text.insert(tk.END, "\n--- ERRORS ---\n" + result.stderr)
+            messagebox.showerror("Failed",
+                "Converter returned an error.\nCheck the log below.")
+        else:
+            # -- Save current values as new defaults --
+            self._save_current_as_defaults()
+            self.log_text.insert(tk.END, "\n[Defaults saved for next session]\n")
+            messagebox.showinfo("Done!", f"G-code saved to:\n{output_path}")
+        self.run_btn.config(state="normal", text="Generate G-code")
+
+    def _on_run_timeout(self):
+        messagebox.showerror("Timeout", "Converter took too long (>600s). Aborted.")
+        self.run_btn.config(state="normal", text="Generate G-code")
+
+    def _on_run_failed(self, error):
+        self.log_text.insert(tk.END, f"Failed to launch:\n{error}")
+        messagebox.showerror("Error", str(error))
+        self.run_btn.config(state="normal", text="Generate G-code")
 
     def _preview_gcode(self):
         """Launch the GCode viewer GUI with the current output file as argument."""
