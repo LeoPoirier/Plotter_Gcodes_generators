@@ -205,6 +205,18 @@ CONVERTER_INFO = {
             "default": False,
             "label": "Crosshatch",
             "description": "Add a second set of hatch lines perpendicular to the first"
+        },
+        {
+            "name": "hatch_min_segment",
+            "flag": "--hatch-min-segment",
+            "type": "float",
+            "default": 0.0,
+            "min": 0.0,
+            "max": 10.0,
+            "step": 0.1,
+            "unit": "mm",
+            "label": "Hatch Min Segment Length",
+            "description": "Discard hatch segments shorter than this (in output mm). Raise this to skip hatching thin shapes like thin letter strokes"
         }
     ]
 }
@@ -445,7 +457,8 @@ def _flatten_arc(p0, rx, ry, x_rot, large_arc, sweep, p1, tolerance=0.5):
         dtheta += 2*math.pi
 
     # Step 5: emit points along the arc
-    n_steps = max(4, int(abs(dtheta) / (2*math.acos(1.0 - tolerance / max(rx, ry))) + 1))
+    acos_arg = max(-1.0, min(1.0, 1.0 - tolerance / max(rx, ry)))
+    n_steps = max(4, int(abs(dtheta) / (2*math.acos(acos_arg)) + 1))
     pts = []
     for i in range(1, n_steps + 1):
         t = theta1 + dtheta * i / n_steps
@@ -774,13 +787,16 @@ def _line_polygon_intersections(line_y, polygon):
     return intersections
 
 
-def generate_hatch_lines(polygons, spacing, angle_deg, bounds=None):
+def generate_hatch_lines(polygons, spacing, angle_deg, bounds=None, min_segment_length=0.0):
     """Generate hatch fill lines for a list of polygons.
 
     Args:
         polygons: list of polygons, each polygon is list of (x,y) tuples
         spacing: distance between hatch lines in SVG user units
         angle_deg: angle of hatch lines in degrees
+        min_segment_length: discard generated segments shorter than this
+            (in SVG user units). Raising this skips hatching thin shapes,
+            since a hatch line crossing a thin stroke produces a short segment.
 
     Returns:
         list of line segments [(x1,y1,x2,y2), ...]
@@ -817,6 +833,7 @@ def generate_hatch_lines(polygons, spacing, angle_deg, bounds=None):
 
     # Generate horizontal scan lines in rotated space
     hatch_segments = []
+    min_len = max(0.01, min_segment_length)
     y = y_min + spacing / 2.0
     line_idx = 0
     while y < y_max:
@@ -831,7 +848,7 @@ def generate_hatch_lines(polygons, spacing, angle_deg, bounds=None):
         for j in range(0, len(all_intersections) - 1, 2):
             x1 = all_intersections[j]
             x2 = all_intersections[j + 1]
-            if abs(x2 - x1) > 0.01:  # Skip degenerate segments
+            if abs(x2 - x1) > min_len:  # Skip degenerate/too-short segments
                 # Alternate direction for zigzag (reduces travel)
                 if line_idx % 2 == 0:
                     p1 = unrotate(x1, y)
@@ -868,7 +885,8 @@ def _segments_to_svg_path(segments):
     return " ".join(parts)
 
 
-def apply_hatch_fill(svg_path, tmp_dir, spacing, angle_deg, crosshatch=False, tolerance=0.5):
+def apply_hatch_fill(svg_path, tmp_dir, spacing, angle_deg, crosshatch=False, tolerance=0.5,
+                      min_segment_length=0.0):
     """Apply hatch fill to all closed paths in an SVG file.
 
     Parses the SVG, finds closed paths, generates hatch lines, and adds them
@@ -881,6 +899,8 @@ def apply_hatch_fill(svg_path, tmp_dir, spacing, angle_deg, crosshatch=False, to
         angle_deg: hatch angle in degrees
         crosshatch: if True, add a second pass at angle+90
         tolerance: bezier flattening tolerance
+        min_segment_length: discard hatch segments shorter than this
+            (in SVG user units), to skip hatching thin shapes
 
     Returns:
         path to the modified SVG file (or original if no hatching needed)
@@ -928,10 +948,12 @@ def apply_hatch_fill(svg_path, tmp_dir, spacing, angle_deg, crosshatch=False, to
     print(f"  Found {len(all_polygons)} closed subpath(s) to hatch")
 
     # Generate hatch lines
-    segments = generate_hatch_lines(all_polygons, spacing, angle_deg)
+    segments = generate_hatch_lines(all_polygons, spacing, angle_deg,
+                                     min_segment_length=min_segment_length)
 
     if crosshatch:
-        segments2 = generate_hatch_lines(all_polygons, spacing, angle_deg + 90.0)
+        segments2 = generate_hatch_lines(all_polygons, spacing, angle_deg + 90.0,
+                                          min_segment_length=min_segment_length)
         segments.extend(segments2)
         print(f"  Generated {len(segments)} hatch segments (crosshatch)")
     else:
@@ -1581,14 +1603,19 @@ def convert(args):
         #   spacing_fraction = desired_mm / width_mm (fraction of output width)
         #   hatch_svg = spacing_fraction * viewBox_w
         effective_width_mm = svg_width_mm if args.keep_svg_size else args.width_mm
-        hatch_spacing_svg = args.hatch_spacing * svg_vb_w / effective_width_mm
+        mm_to_svg = svg_vb_w / effective_width_mm
+        hatch_spacing_svg = args.hatch_spacing * mm_to_svg
+        hatch_min_segment_svg = args.hatch_min_segment * mm_to_svg
         print(f"Hatch spacing: {args.hatch_spacing} mm -> {hatch_spacing_svg:.2f} SVG units")
+        if args.hatch_min_segment > 0:
+            print(f"Hatch min segment length: {args.hatch_min_segment} mm -> {hatch_min_segment_svg:.2f} SVG units")
         processed_svg = apply_hatch_fill(
             processed_svg, tmp_dir,
             spacing=hatch_spacing_svg,
             angle_deg=args.hatch_angle,
             crosshatch=args.hatch_crosshatch,
-            tolerance=0.5
+            tolerance=0.5,
+            min_segment_length=hatch_min_segment_svg
         )
 
     # Build svg2gcode command (use preprocessed SVG)
@@ -1778,6 +1805,9 @@ Examples:
                         help="Hatch angle in degrees (default: 45)")
     parser.add_argument("--hatch-crosshatch", type=str, default="false", dest="hatch_crosshatch",
                         help="Enable crosshatch (default: false)")
+    parser.add_argument("--hatch-min-segment", type=float, default=0.0, dest="hatch_min_segment",
+                        help="Discard hatch segments shorter than this, in mm (default: 0.0 = disabled). "
+                             "Raise this to skip hatching thin shapes like thin letter strokes.")
 
     args = parser.parse_args()
 
