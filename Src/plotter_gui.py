@@ -764,10 +764,14 @@ class PlotterGUI:
         else:
             filetypes = default_types
 
-        path = filedialog.askopenfilename(
-            title="Select Input File",
-            filetypes=filetypes
-        )
+        current = self.input_var.get().strip()
+        initial_dir = os.path.dirname(current) if current and os.path.isdir(os.path.dirname(current)) else None
+
+        kwargs = {"title": "Select Input File", "filetypes": filetypes}
+        if initial_dir:
+            kwargs["initialdir"] = initial_dir
+
+        path = filedialog.askopenfilename(**kwargs)
         if path:
             self.input_var.set(path)
             base = os.path.splitext(path)[0]
