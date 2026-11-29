@@ -147,13 +147,20 @@ def parse_gcode(filepath):
     return segments
 
 
-def estimate_time_seconds(filepath, segments):
+def estimate_time_seconds(filepath, segments, min_move_time=0.0):
     """Estimate total run time in seconds.
 
     Sums distance/feedrate over every XY (and arc) move already parsed into
     `segments`, then adds a separate pass over the raw file for Z-only moves
     (pen up/down), which parse_gcode() skips since they have no XY movement.
     Feedrates are assumed to be in units/min (mm/min), matching G-code convention.
+
+    `min_move_time` is a floor (in seconds) applied to every individual move.
+    A real machine can't instantly reach the commanded feedrate, so a file
+    with many very short moves (e.g. vectorized text, fine hatching) runs far
+    slower than distance/feedrate predicts - the floor accounts for
+    acceleration ramps and per-move controller overhead that pure feedrate
+    math ignores. Leave at 0 to get the uncorrected feedrate-only estimate.
     """
     xy_seconds = 0.0
     for s in segments:
@@ -161,12 +168,12 @@ def estimate_time_seconds(filepath, segments):
         if not f or f <= 0:
             continue
         dist = math.hypot(s["end"][0] - s["start"][0], s["end"][1] - s["start"][1])
-        xy_seconds += dist / f * 60.0
+        xy_seconds += max(dist / f * 60.0, min_move_time)
 
-    return xy_seconds + _estimate_z_time_seconds(filepath)
+    return xy_seconds + _estimate_z_time_seconds(filepath, min_move_time)
 
 
-def _estimate_z_time_seconds(filepath):
+def _estimate_z_time_seconds(filepath, min_move_time=0.0):
     """Scan the raw file for Z-only moves (pen lifts) and sum their time."""
     z_seconds = 0.0
     current_z = 0.0
@@ -205,8 +212,8 @@ def _estimate_z_time_seconds(filepath):
             if "X" not in params and "Y" not in params:
                 # Z-only move: this is the pen lift/lower time parse_gcode() doesn't count.
                 delta = abs(new_z - current_z)
-                if current_f:
-                    z_seconds += delta / current_f * 60.0
+                if delta > 0 and current_f:
+                    z_seconds += max(delta / current_f * 60.0, min_move_time)
 
             current_z = new_z
 
@@ -692,6 +699,21 @@ PARAM_SPEC = {
             "max": 1500,
             "step": 1,
             "unit": "dpi"
+        },
+        {
+            "name": "min_move_time",
+            "label": "Min Time Per Move",
+            "flag": "--min-move-time",
+            "type": "float",
+            "default": 0.0,
+            "min": 0.0,
+            "max": 2.0,
+            "step": 0.01,
+            "unit": "s",
+            "description": "Floor on the estimated time per move. Real machines can't instantly "
+                            "reach the commanded feedrate, so files with many short moves (e.g. "
+                            "vectorized text) run far slower than distance/feedrate predicts. "
+                            "Calibrate this against one real timed run on your machine."
         }
     ]
 }
@@ -738,6 +760,9 @@ def build_argparser():
                         help="Nth segment highlight hex color (default: #00FF00)")
     parser.add_argument("--dpi", type=int, default=150,
                         help="Output image DPI (default: 150)")
+    parser.add_argument("--min-move-time", type=float, default=0.0,
+                        help="Floor on estimated time per move, in seconds (default: 0.0 = "
+                             "uncorrected feedrate-only estimate). Calibrate against a real timed run.")
     parser.add_argument("--get-params", action="store_true",
                         help="Print parameter spec as JSON and exit")
     return parser
@@ -796,7 +821,7 @@ def main():
     )
 
     # Estimate run time and fold it into the metadata dict
-    time_seconds = estimate_time_seconds(args.input, segments)
+    time_seconds = estimate_time_seconds(args.input, segments, min_move_time=args.min_move_time)
     metadata["estimated_time_seconds"] = round(time_seconds, 1)
 
     # Print metadata as JSON to stdout (GUI reads this)
