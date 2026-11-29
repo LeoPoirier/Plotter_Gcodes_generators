@@ -483,6 +483,18 @@ class GcodeViewerGUI:
         finally:
             self.render_btn.config(state="normal", text="Render Preview")
 
+    @staticmethod
+    def _format_duration(seconds):
+        """Format a duration in seconds as 'Hh MMm SSs' / 'MMm SSs' / 'SSs'."""
+        seconds = max(0, round(seconds))
+        h, rem = divmod(seconds, 3600)
+        m, s = divmod(rem, 60)
+        if h:
+            return f"{h}h {m:02d}m {s:02d}s"
+        if m:
+            return f"{m}m {s:02d}s"
+        return f"{s}s"
+
     def _get_entry_or_var(self, entry, var):
         """Get value from entry widget, fallback to variable."""
         val = entry.get().strip()
@@ -501,7 +513,8 @@ class GcodeViewerGUI:
                         f"Y[{meta['y_min']} .. {meta['y_max']}]   |   "
                         f"Size: {meta['width']} x {meta['height']} mm   |   "
                         f"Segments: {meta['total_segments']} "
-                        f"(G1: {meta['g1_count']}, G0: {meta['g0_count']})"
+                        f"(G1: {meta['g1_count']}, G0: {meta['g0_count']})   |   "
+                        f"Est. time: {self._format_duration(meta.get('estimated_time_seconds', 0))}"
                     )
                     self.info_var.set(info)
                 except (json.JSONDecodeError, KeyError):

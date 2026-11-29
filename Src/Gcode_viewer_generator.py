@@ -147,6 +147,84 @@ def parse_gcode(filepath):
     return segments
 
 
+def estimate_time_seconds(filepath, segments):
+    """Estimate total run time in seconds.
+
+    Sums distance/feedrate over every XY (and arc) move already parsed into
+    `segments`, then adds a separate pass over the raw file for Z-only moves
+    (pen up/down), which parse_gcode() skips since they have no XY movement.
+    Feedrates are assumed to be in units/min (mm/min), matching G-code convention.
+    """
+    xy_seconds = 0.0
+    for s in segments:
+        f = s.get("feedrate")
+        if not f or f <= 0:
+            continue
+        dist = math.hypot(s["end"][0] - s["start"][0], s["end"][1] - s["start"][1])
+        xy_seconds += dist / f * 60.0
+
+    return xy_seconds + _estimate_z_time_seconds(filepath)
+
+
+def _estimate_z_time_seconds(filepath):
+    """Scan the raw file for Z-only moves (pen lifts) and sum their time."""
+    z_seconds = 0.0
+    current_z = 0.0
+    current_f = None
+    absolute = True
+    re_param = re.compile(r'([XYZIJKFR])\s*([+-]?\d*\.?\d+)')
+
+    with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            line = line.split(";")[0].split("%")[0].strip()
+            if not line:
+                continue
+
+            g_match = re.match(r'G(\d+)', line, re.IGNORECASE)
+            if not g_match:
+                continue
+            g_code = int(g_match.group(1))
+
+            if g_code == 90:
+                absolute = True
+                continue
+            if g_code == 91:
+                absolute = False
+                continue
+            if g_code not in (0, 1):
+                continue
+
+            params = dict(re_param.findall(line.upper()))
+            if "F" in params:
+                current_f = float(params["F"])
+
+            if "Z" not in params:
+                continue
+            new_z = float(params["Z"]) if absolute else current_z + float(params["Z"])
+
+            if "X" not in params and "Y" not in params:
+                # Z-only move: this is the pen lift/lower time parse_gcode() doesn't count.
+                delta = abs(new_z - current_z)
+                if current_f:
+                    z_seconds += delta / current_f * 60.0
+
+            current_z = new_z
+
+    return z_seconds
+
+
+def format_duration(seconds):
+    """Format a duration in seconds as 'Hh MMm SSs' / 'MMm SSs' / 'SSs'."""
+    seconds = max(0, round(seconds))
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h}h {m:02d}m {s:02d}s"
+    if m:
+        return f"{m}m {s:02d}s"
+    return f"{s}s"
+
+
 def _parse_arc(cx, cy, params, absolute, g_code, feedrate, start_index):
     """
     Approximate a G2/G3 arc as short line segments.
@@ -717,11 +795,16 @@ def main():
         dpi=args.dpi,
     )
 
+    # Estimate run time and fold it into the metadata dict
+    time_seconds = estimate_time_seconds(args.input, segments)
+    metadata["estimated_time_seconds"] = round(time_seconds, 1)
+
     # Print metadata as JSON to stdout (GUI reads this)
     print(f"\nSaved: {args.output}")
     print(f"Bounding box: X[{metadata['x_min']} -> {metadata['x_max']}] "
           f"Y[{metadata['y_min']} -> {metadata['y_max']}]")
     print(f"Size: {metadata['width']} x {metadata['height']} units")
+    print(f"Estimated time: {format_duration(time_seconds)}")
 
     # Print machine-readable JSON on last line for GUI parsing
     print(f"\n__METADATA_JSON__:{json.dumps(metadata)}")
