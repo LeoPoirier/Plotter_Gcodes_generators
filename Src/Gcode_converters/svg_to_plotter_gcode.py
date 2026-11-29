@@ -1630,6 +1630,19 @@ def convert(args):
     # native scale and apply our own scaling in post-processing. This avoids
     # any unit-conversion mismatches between our SVG parsing and svg2gcode's.
 
+    # svg2gcode's own "machine bounds" check (default 300x400mm) compares its
+    # default bounds against our native-SVG-unit coordinates, not real mm, so
+    # it fires a spurious "Cut is not within machine bounds" warning on almost
+    # every job. Pass a generous bound (viewBox extent with margin) instead -
+    # our own rescaling after this step is what actually keeps the output within
+    # the real plotter area, so svg2gcode's own check is irrelevant here.
+    bound_margin = 10.0
+    generous_bound = int(max(svg_vb_w, svg_vb_h) * bound_margin) + 1
+    cmd += [
+        "--xmaxtravel", str(generous_bound),
+        "--ymaxtravel", str(generous_bound),
+    ]
+
     # Add origin offset if set (only when selfcenter is not active)
     if not args.selfcenter and (args.origin_x != 0.0 or args.origin_y != 0.0):
         cmd += ["--origin", str(args.origin_x), str(args.origin_y)]
@@ -1702,9 +1715,24 @@ def convert(args):
     if result.stdout:
         print(result.stdout)
 
-    # Always print stderr so the user can see svg2gcode warnings
+    # Always print stderr so the user can see svg2gcode warnings, except lines
+    # that are always-expected noise for this pipeline:
+    #  - "No image found": we never feed svg2gcode a raster <image>, so it
+    #    always reports finding none.
+    #  - "Cut is not within machine bounds": svg2gcode's bounds check requires
+    #    a bbox starting at X>=0, Y>=0 in ITS coordinate space, but we don't
+    #    normalize/translate before calling it - our own rescaling/positioning
+    #    happens afterward in post-processing, so this check is not meaningful
+    #    for our pipeline and routinely false-positives on negative coordinates.
     if result.stderr:
-        print(f"[svg2gcode stderr]: {result.stderr}")
+        noisy_markers = ("No image found", "Cut is not within machine bounds")
+        filtered_lines = [
+            line for line in result.stderr.splitlines()
+            if not any(marker in line for marker in noisy_markers)
+        ]
+        filtered_stderr = "\n".join(filtered_lines).strip()
+        if filtered_stderr:
+            print(f"[svg2gcode stderr]: {filtered_stderr}")
 
     if result.returncode != 0:
         print(f"ERROR: svg2gcode failed (exit code {result.returncode})",
