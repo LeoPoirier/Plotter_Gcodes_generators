@@ -159,12 +159,12 @@ CONVERTER_INFO = {
             "flag": "--rapidmove",
             "type": "int",
             "default": 10,
-            "min": 0,
+            "min": 1,
             "max": 100,
             "step": 1,
             "unit": "mm",
             "label": "Rapid Move Threshold",
-            "description": "Use G0 rapid moves when travelling more than this distance (0 = disabled)"
+            "description": "Use G0 rapid moves when travelling more than this distance"
         },
         {
             "name": "hatch_fill",
@@ -1489,8 +1489,8 @@ def postprocess_gcode(raw_gcode_path, output_path, args):
             new_parts = []
             mx = re_x.search(gline)
             my = re_y.search(gline)
-            xv = (float(mx.group(1)) + x_offset) * rescale_x if mx else None
-            yv = (float(my.group(1)) + y_offset) * rescale_y if my else None
+            xv = (float(mx.group(1)) + x_offset) * rescale_x + args.origin_x if mx else None
+            yv = (float(my.group(1)) + y_offset) * rescale_y + args.origin_y if my else None
 
             # Rebuild the G-code line with scaled coordinates
             if gline.startswith("G0"):
@@ -1643,10 +1643,13 @@ def convert(args):
         "--ymaxtravel", str(generous_bound),
     ]
 
-    # Add origin offset if set (only when selfcenter is not active)
-    if not args.selfcenter and (args.origin_x != 0.0 or args.origin_y != 0.0):
-        cmd += ["--origin", str(args.origin_x), str(args.origin_y)]
+    # The origin offset is applied in post-processing: anything svg2gcode adds
+    # is lost there, because the drawing is moved back to (0, 0) and rescaled.
+    if args.origin_x != 0.0 or args.origin_y != 0.0:
         print(f"Origin offset: ({args.origin_x}, {args.origin_y}) mm")
+        if args.origin_x < 0 or args.origin_y < 0:
+            print("WARNING: a negative origin offset puts part of the drawing "
+                  "below 0, outside the plotter's area")
 
     # Self-center option (conflicts with --origin)
     if args.selfcenter:
@@ -1654,7 +1657,12 @@ def convert(args):
         print("Self-centering enabled")
 
     # Rapid move threshold
-    if args.rapidmove != 10:  # 10 is svg2gcode default
+    if args.rapidmove == 0:
+        # Without G0 moves svg2gcode never switches the laser off between shapes,
+        # so the pen would draw every travel move across the paper.
+        print("WARNING: rapid move threshold 0 is ignored, "
+              "it would draw lines between the shapes")
+    elif args.rapidmove != 10:  # 10 is svg2gcode default
         cmd += ["--rapidmove", str(args.rapidmove)]
 
     # Color coded actions - translate plotter terms to svg2gcode terms
