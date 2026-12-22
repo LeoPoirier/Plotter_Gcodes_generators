@@ -1137,7 +1137,19 @@ def preprocess_svg(input_path, tmp_dir):
         if tag_local in shape_tags:
             convert_element(elem, tag_local)
 
-    if converted_count == 0:
+    # svg2gcode stops on a line width with a unit ("0.4mm"). The pen decides how
+    # wide the line is, so those can go.
+    widths_removed = 0
+    with_unit = re.compile(r'stroke-width\s*:\s*[\d.]+\s*[a-z%]+\s*;?', re.IGNORECASE)
+    for elem in root.iter():
+        if re.search(r'[a-z%]\s*$', elem.get('stroke-width', ''), re.IGNORECASE):
+            del elem.attrib['stroke-width']
+            widths_removed += 1
+        if with_unit.search(elem.get('style', '')):
+            elem.set('style', with_unit.sub('', elem.get('style')))
+            widths_removed += 1
+
+    if converted_count == 0 and widths_removed == 0:
         print("  No shapes needed conversion (SVG may already use <path> elements)")
         return input_path  # Return original, no changes needed
 

@@ -90,6 +90,16 @@ class Svg(ConverterTest):
                                 "--origin-x", 5)
         self.assertBox(lines, 5, 0, 105, 100)
 
+    def test_line_width_with_a_unit(self):
+        for width in ('stroke-width="0.4mm"', 'style="stroke:#000;stroke-width:0.4mm;fill:none"',
+                      'stroke-width="2"'):
+            with self.subTest(width):
+                lines, _, _ = self.plot(self.CONVERTER, self.svg(
+                    f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100mm" '
+                    f'height="100mm"><path stroke="#000" fill="none" {width} d="M0 0H50V50"/></svg>'),
+                    "--keep-svg-size", "true")
+                self.assertBox(lines, 0, 0, 50, 50)
+
     def test_travel_is_never_drawn(self):
         length = 400 + 80 + 2 * math.pi * 10
         for threshold in (0, 1, 10, 100):
