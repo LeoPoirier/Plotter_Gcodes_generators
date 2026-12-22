@@ -214,6 +214,97 @@ class SvgArtwork(ConverterTest):
                 self.assertTrue(down, line)
 
 
+class OneLine(ConverterTest):
+    CONVERTER = "image_to_one_line_gcode.py"
+
+    def photo(self):
+        """Left half dark, right half light, twice as wide as high."""
+        from PIL import Image
+        image = Image.new("L", (200, 100), 200)
+        image.paste(20, (0, 0, 100, 100))
+        path = self.dir / "in.png"
+        image.save(path)
+        return path
+
+    def ink(self, lines, x0, x1):
+        return sum(math.dist(m["start"], m["end"]) for m in lines
+                   if x0 <= (m["start"][0] + m["end"][0]) / 2 < x1)
+
+    def check(self, *options):
+        lines, _, text = self.plot(self.CONVERTER, self.photo(), "--width-mm", 100,
+                                   "--origin-x", 10, "--contrast", 1, *options)
+        self.assertEqual(text.count("; Pen down\n"), 1)
+        for m in lines:
+            for x, y in (m["start"], m["end"]):
+                self.assertTrue(9.99 <= x <= 110.01 and -0.01 <= y <= 50.01, (x, y))
+        return lines
+
+    def test_wandering_line(self):
+        lines = self.check("--points", 1000)
+        self.assertGreater(self.ink(lines, 10, 60), 5 * self.ink(lines, 60, 111))
+        # Points spread evenly are at most 1.07 * sqrt(area / n) apart (honeycomb), so
+        # a line that always goes to a neighbour is about n times that.
+        self.assertLess(self.ink(lines, 0, 111), 1.07 * math.sqrt(1000 * 50 * 50))
+
+    def test_invert(self):
+        lines = self.check("--points", 1000, "--invert", "true")
+        self.assertGreater(self.ink(lines, 60, 111), 5 * self.ink(lines, 10, 60))
+
+    def test_spiral(self):
+        lines = self.check("--spiral", "true")
+        self.assertGreater(self.ink(lines, 35, 60), 1.3 * self.ink(lines, 60, 85))
+        self.assertTrue(all(math.dist(m["end"], (60, 25)) <= 25.01 for m in lines))
+
+    def test_same_photo_same_drawing(self):
+        self.assertEqual(self.check("--points", 500), self.check("--points", 500))
+
+    def test_empty_photo_says_so(self):
+        from PIL import Image
+        path = self.dir / "white.png"
+        Image.new("L", (50, 50), 255).save(path)
+        run = subprocess.run([sys.executable, str(CONVERTERS / self.CONVERTER), str(path),
+                              str(self.dir / "x.gcode")], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("Nothing to draw", run.stderr)
+
+
+class SPattern(ConverterTest):
+    CONVERTER = "Gcode_converters_image_to_gcode_continous_s.py"
+
+    def picture(self, mode, size, colour, box=None):
+        from PIL import Image
+        image = Image.new(mode, size, colour)
+        if box:
+            image.paste((0, 0, 0, 255), box)
+        path = self.dir / "in.png"
+        image.save(path)
+        return path
+
+    def waves(self, lines, x0, x1):
+        """How high the waves are on the top line, between two places."""
+        ys = [m["end"][1] for m in lines if x0 <= m["end"][0] <= x1 and m["end"][1] > 98.34]
+        return max(ys) - min(ys)
+
+    def test_black_is_equally_black_everywhere(self):
+        black = self.picture("L", (50, 50), 0)
+        for frequency, resolution in ((1, 2), (0.7, 2), (2, 2), (1, 10), (3, 0.5)):
+            with self.subTest(frequency=frequency, resolution=resolution):
+                lines, _, _ = self.plot(self.CONVERTER, black, "--frequency", frequency,
+                                        "--resolution", resolution, "--max-amp", 0.8)
+                for x in (2, 25, 50, 75, 94):
+                    self.assertAlmostEqual(self.waves(lines, x, x + 4), 1.6, delta=0.01)
+
+    def test_stays_on_the_page(self):
+        lines, _, _ = self.plot(self.CONVERTER, self.picture("L", (50, 50), 0), "--width", 80)
+        self.assertTrue(all(0 <= m["end"][0] <= 80 for m in lines))
+
+    def test_transparent_is_paper(self):
+        picture = self.picture("RGBA", (100, 100), (0, 0, 0, 0), (40, 0, 60, 100))
+        lines, _, _ = self.plot(self.CONVERTER, picture)
+        self.assertAlmostEqual(self.waves(lines, 5, 30), 0, delta=0.01)
+        self.assertGreater(self.waves(lines, 45, 55), 1.5)
+
+
 class Paths(unittest.TestCase):
     """The functions that make a plot shorter."""
 
