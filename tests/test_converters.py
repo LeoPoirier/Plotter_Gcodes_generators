@@ -110,5 +110,42 @@ class Svg(ConverterTest):
                 self.assertAlmostEqual(drawn, length, delta=1)
 
 
+class SPattern(ConverterTest):
+    CONVERTER = "Gcode_converters_image_to_gcode_continous_s.py"
+
+    def picture(self, mode, size, colour, box=None):
+        from PIL import Image
+        image = Image.new(mode, size, colour)
+        if box:
+            image.paste((0, 0, 0, 255), box)
+        path = self.dir / "in.png"
+        image.save(path)
+        return path
+
+    def waves(self, lines, x0, x1):
+        """How high the waves are on the top line, between two places."""
+        ys = [m["end"][1] for m in lines if x0 <= m["end"][0] <= x1 and m["end"][1] > 98.34]
+        return max(ys) - min(ys)
+
+    def test_black_is_equally_black_everywhere(self):
+        black = self.picture("L", (50, 50), 0)
+        for frequency, resolution in ((1, 2), (0.7, 2), (2, 2), (1, 10), (3, 0.5)):
+            with self.subTest(frequency=frequency, resolution=resolution):
+                lines, _, _ = self.plot(self.CONVERTER, black, "--frequency", frequency,
+                                        "--resolution", resolution, "--max-amp", 0.8)
+                for x in (2, 25, 50, 75, 94):
+                    self.assertAlmostEqual(self.waves(lines, x, x + 4), 1.6, delta=0.01)
+
+    def test_stays_on_the_page(self):
+        lines, _, _ = self.plot(self.CONVERTER, self.picture("L", (50, 50), 0), "--width", 80)
+        self.assertTrue(all(0 <= m["end"][0] <= 80 for m in lines))
+
+    def test_transparent_is_paper(self):
+        picture = self.picture("RGBA", (100, 100), (0, 0, 0, 0), (40, 0, 60, 100))
+        lines, _, _ = self.plot(self.CONVERTER, picture)
+        self.assertAlmostEqual(self.waves(lines, 5, 30), 0, delta=0.01)
+        self.assertGreater(self.waves(lines, 45, 55), 1.5)
+
+
 if __name__ == "__main__":
     unittest.main()
