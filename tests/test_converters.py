@@ -134,6 +134,60 @@ class Svg(ConverterTest):
         self.assertEqual(text.count("; Pen down\n"), 1)
 
 
+class OneLine(ConverterTest):
+    CONVERTER = "image_to_one_line_gcode.py"
+
+    def photo(self):
+        """Left half dark, right half light, twice as wide as high."""
+        from PIL import Image
+        image = Image.new("L", (200, 100), 200)
+        image.paste(20, (0, 0, 100, 100))
+        path = self.dir / "in.png"
+        image.save(path)
+        return path
+
+    def ink(self, lines, x0, x1):
+        return sum(math.dist(m["start"], m["end"]) for m in lines
+                   if x0 <= (m["start"][0] + m["end"][0]) / 2 < x1)
+
+    def check(self, *options):
+        lines, _, text = self.plot(self.CONVERTER, self.photo(), "--width-mm", 100,
+                                   "--origin-x", 10, "--contrast", 1, *options)
+        self.assertEqual(text.count("; Pen down\n"), 1)
+        for m in lines:
+            for x, y in (m["start"], m["end"]):
+                self.assertTrue(9.99 <= x <= 110.01 and -0.01 <= y <= 50.01, (x, y))
+        return lines
+
+    def test_wandering_line(self):
+        lines = self.check("--points", 1000)
+        self.assertGreater(self.ink(lines, 10, 60), 5 * self.ink(lines, 60, 111))
+        # Points spread evenly are at most 1.07 * sqrt(area / n) apart (honeycomb), so
+        # a line that always goes to a neighbour is about n times that.
+        self.assertLess(self.ink(lines, 0, 111), 1.07 * math.sqrt(1000 * 50 * 50))
+
+    def test_invert(self):
+        lines = self.check("--points", 1000, "--invert", "true")
+        self.assertGreater(self.ink(lines, 60, 111), 5 * self.ink(lines, 10, 60))
+
+    def test_spiral(self):
+        lines = self.check("--spiral", "true")
+        self.assertGreater(self.ink(lines, 35, 60), 1.3 * self.ink(lines, 60, 85))
+        self.assertTrue(all(math.dist(m["end"], (60, 25)) <= 25.01 for m in lines))
+
+    def test_same_photo_same_drawing(self):
+        self.assertEqual(self.check("--points", 500), self.check("--points", 500))
+
+    def test_empty_photo_says_so(self):
+        from PIL import Image
+        path = self.dir / "white.png"
+        Image.new("L", (50, 50), 255).save(path)
+        run = subprocess.run([sys.executable, str(CONVERTERS / self.CONVERTER), str(path),
+                              str(self.dir / "x.gcode")], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("Nothing to draw", run.stderr)
+
+
 class Paths(unittest.TestCase):
     """The functions that make a plot shorter."""
 
