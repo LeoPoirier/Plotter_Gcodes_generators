@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 120" width="280mm" height="120mm">
+  <circle cx="222" cy="34" r="20" fill="#f0a030"/>
+  <g stroke="#205080" stroke-width="1">
+    <path fill="#9ab8d0" d="M120 104L176 28L232 104Z"/>
+    <path fill="#ffffff" d="M176 28L190 47L182 44L176 52L169 45L162 47Z"/>
+    <path fill="#5080a8" d="M176 104L216 52L262 104Z"/>
+  </g>
+  <path d="M112 104H270" stroke="#205080" stroke-dasharray="6 3" fill="none"/>
+  <text x="10" y="58" font-size="40" font-family="sans-serif" font-weight="bold" fill="#c03030">SVG</text>
+  <text x="12" y="86" font-size="19" font-family="sans-serif" fill="none" stroke="#303030">artwork</text>
+</svg>

@@ -134,6 +134,86 @@ class Svg(ConverterTest):
         self.assertEqual(text.count("; Pen down\n"), 1)
 
 
+class SvgArtwork(ConverterTest):
+    CONVERTER = "svg_artwork_to_plotter_gcode.py"
+
+    def art(self, body, *options):
+        """Plot this in a 100 mm frame that starts at (0, 0)."""
+        return self.plot(self.CONVERTER, self.svg(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100mm" '
+            'height="100mm"><g fill="none" stroke="#000"><path d="M0 0H100V100H0Z"/>'
+            f'{body}</g></svg>'), "--keep-svg-size", "true", *options)
+
+    def drawn(self, lines):
+        return sum(math.dist(m["start"], m["end"]) for m in lines) - 400
+
+    def test_same_as_the_other_converter(self):
+        for options in (("--width-mm", 50), ("--keep-svg-size", "true", "--origin-x", 7)):
+            with self.subTest(options):
+                one, _, _ = self.plot(self.CONVERTER, self.svg(SHAPES), *options)
+                two, _, _ = self.plot(Svg.CONVERTER, self.svg(SHAPES), *options)
+                length = [sum(math.dist(m["start"], m["end"]) for m in x) for x in (one, two)]
+                self.assertAlmostEqual(*length, delta=0.5)
+
+    def test_what_svg_can_contain(self):
+        square = "M0 0h10v10h-10z"
+        for name, body, length in (
+            ("symbol", f'<defs><path id="a" d="{square}"/></defs><use href="#a" x="5"/>', 40),
+            ("nested", '<svg x="20" y="20" width="50" height="50" viewBox="0 0 10 10">'
+                       f'<path stroke-width=".1" d="M1 1h8v8h-8z"/></svg>', 160),
+            ("clip", '<clipPath id="c"><rect x="40" y="0" width="20" height="100"/></clipPath>'
+                     '<path clip-path="url(#c)" d="M10 50h80"/>', 20),
+            ("dashes", '<path stroke-dasharray="4 1" d="M10 50h50"/>', 40),
+            ("hidden", f'<path display="none" d="{square}"/>', 0),
+            ("transparent", f'<path stroke-opacity="0" d="{square}"/>', 0),
+            ("group", f'<g opacity=".5"><path transform="translate(9 9)" d="{square}"/></g>', 40),
+            ("fill", f'<path stroke="none" fill="red" transform="translate(9 9)" d="{square}"/>', 40),
+        ):
+            with self.subTest(name):
+                self.assertAlmostEqual(self.drawn(self.art(body)[0]), length, delta=0.2)
+
+    def test_text(self):
+        lines, _, _ = self.art('<text x="20" y="50" font-size="20">Hi</text>')
+        self.assertGreater(self.drawn(lines), 50)
+
+    def test_covered_lines_are_hidden(self):
+        body = ('<path d="M10 50H90"/><rect x="40" y="40" width="20" height="20" fill="#fff"/>')
+        self.assertAlmostEqual(self.drawn(self.art(body)[0]), 60 + 80, delta=0.2)
+        self.assertAlmostEqual(self.drawn(self.art(body, "--hide-covered", "false")[0]),
+                               80 + 80, delta=0.2)
+
+    def test_shading_follows_the_colour(self):
+        def shaded(colour):
+            lines, _, _ = self.art('<rect x="20" y="20" width="50" height="50" stroke="none" '
+                                   f'fill="{colour}"/>', "--shade", "true", "--shade-spacing", 1)
+            return self.drawn(lines) - 200
+        black, grey, white = shaded("#000"), shaded("#888"), shaded("#fff")
+        self.assertAlmostEqual(black, 50 * 50, delta=250)   # one line per mm
+        self.assertAlmostEqual(grey, black * 0.47, delta=150)
+        self.assertAlmostEqual(white, 0, delta=0.2)
+
+    def test_colours(self):
+        body = '<path stroke="red" d="M10 10h9"/><path stroke="blue" d="M10 20h9"/>'
+        _, _, text = self.art(body, "--pause-colours", "true")
+        self.assertEqual(sum(l.startswith("M0 ") for l in text.splitlines()), 2)
+        self.assertNotIn("\nM0 ", self.art(body)[2])
+        self.art(body, "--split-colours", "true")
+        files = sorted(self.dir.glob("out_*.gcode"))
+        self.assertEqual(len(files), 3)
+        self.assertIn("X10.000 Y80.000", next(f for f in files if "0000ff" in f.name).read_text())
+
+    def test_the_pen_never_moves_off_while_down(self):
+        _, _, text = self.art('<text x="20" y="50" font-size="20">Hi</text>', "--shade", "true")
+        down = False
+        for line in text.splitlines():
+            if line.startswith("G1 Z"):
+                down = line.startswith("G1 Z-1")
+            elif line.startswith("G0"):
+                self.assertFalse(down, line)
+            elif line.startswith("G1 X"):
+                self.assertTrue(down, line)
+
+
 class Paths(unittest.TestCase):
     """The functions that make a plot shorter."""
 
