@@ -21,6 +21,8 @@ import re
 from pathlib import Path
 import math
 
+import numpy as np
+
 # ===================================================================
 # CONVERTER METADATA
 # ===================================================================
@@ -165,6 +167,18 @@ CONVERTER_INFO = {
             "unit": "mm",
             "label": "Rapid Move Threshold",
             "description": "Use G0 rapid moves when travelling more than this distance"
+        },
+        {
+            "name": "simplify",
+            "flag": "--simplify",
+            "type": "float",
+            "default": 0.05,
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.01,
+            "unit": "mm",
+            "label": "Simplify Tolerance",
+            "description": "Remove points that change the drawing by less than this, for a much faster plot. A pen line is 0.3 mm or more, so 0.05 can't be seen (0 = keep every point)"
         },
         {
             "name": "hatch_fill",
@@ -1197,82 +1211,120 @@ def find_svg2gcode():
 # TRAVEL OPTIMIZATION: Nearest-neighbor path ordering
 # ===================================================================
 
-def optimize_travel_order(paths):
+def simplify_path(points, tolerance):
     """
-    Reorder a list of parsed path segments using a nearest-neighbor heuristic.
-    Each path is a list of G-code lines. The function extracts the start
-    coordinate (first move) of each path and reorders them so that after
-    finishing one path, the next path chosen is the one whose START is closest
-    to the END of the current path.
+    Drop the points a pen can't show (Ramer-Douglas-Peucker): the line that is
+    left never strays more than `tolerance` from the original one.
 
-    Returns the reordered list of paths.
+    points: numpy array of shape (n, 2). The first and last points are kept.
     """
-    if len(paths) <= 1:
+    n = len(points)
+    if tolerance <= 0 or n < 3:
+        return points
+    keep = np.zeros(n, dtype=bool)
+    keep[0] = keep[-1] = True
+    stack = [(0, n - 1)]
+    if np.array_equal(points[0], points[-1]):
+        # Closed shape: always keep its far side, or a small dot would vanish.
+        far = int(np.argmax(np.hypot(*(points - points[0]).T)))
+        if 0 < far < n - 1:
+            keep[far] = True
+            stack = [(0, far), (far, n - 1)]
+    while stack:
+        first, last = stack.pop()
+        if last - first < 2:
+            continue
+        a = points[first]
+        ab = points[last] - a
+        ap = points[first + 1:last] - a
+        length2 = float(ab @ ab)
+        # Distance to the piece of line, not to the endless line through it, so
+        # that a stroke going past its end and coming back stays whole.
+        t = np.clip(ap @ ab / length2, 0.0, 1.0) if length2 else np.zeros(len(ap))
+        away = np.hypot(*(ap - t[:, None] * ab).T)
+        i = int(np.argmax(away))
+        if away[i] > tolerance:
+            i += first + 1
+            keep[i] = True
+            stack += [(first, i), (i, last)]
+    return points[keep]
+
+
+def join_touching_paths(paths):
+    """
+    Turn paths that meet end to end into one path, drawn without lifting the
+    pen. Returns the new list; nothing is drawn twice or left out.
+    """
+    def place(point):
+        return round(float(point[0]), 2), round(float(point[1]), 2)
+
+    at = {}                         # place -> paths that start or finish there
+    for i, path in enumerate(paths):
+        for end in {place(path[0]), place(path[-1])}:
+            at.setdefault(end, []).append(i)
+
+    used = [False] * len(paths)
+
+    def grow(chain):
+        """Add paths after the end of the chain for as long as one touches it."""
+        while True:
+            end = place(chain[-1][-1])
+            waiting = at[end]
+            while waiting and used[waiting[-1]]:
+                waiting.pop()
+            if not waiting:
+                return chain
+            i = waiting.pop()
+            used[i] = True
+            path = paths[i]
+            chain.append(path if place(path[0]) == end else path[::-1])
+
+    joined = []
+    for i, path in enumerate(paths):
+        if used[i]:
+            continue
+        used[i] = True
+        chain = grow([path])
+        # Then the other way: turn it all around and grow from the first point.
+        chain = grow([p[::-1] for p in reversed(chain)])
+        points = np.concatenate(chain)
+        repeated = np.zeros(len(points), dtype=bool)
+        repeated[1:] = (points[1:] == points[:-1]).all(axis=1)
+        if repeated.all() or len(points) - repeated.sum() < 2:
+            joined.append(points[:2])   # a dot
+        else:
+            joined.append(points[~repeated])
+    return joined
+
+
+def optimize_travel_order(paths, start=(0.0, 0.0)):
+    """
+    Order the paths so the pen travels less: always go to the nearest end of a
+    path not drawn yet, and draw it backwards if that end is its last point.
+
+    paths: list of numpy arrays of shape (n, 2). Returns the reordered list.
+    """
+    if not paths:
         return paths
-
-    re_coord_xy = re.compile(
-        r'(?:X\s*(-?\d+\.?\d*))\s*(?:Y\s*(-?\d+\.?\d*))', re.IGNORECASE
-    )
-
-    def get_first_coord(path_lines):
-        """Get the first XY coordinate in a path (start point)."""
-        for line in path_lines:
-            m = re_coord_xy.search(line)
-            if m:
-                return (float(m.group(1)), float(m.group(2)))
-        return (0.0, 0.0)
-
-    def get_last_coord(path_lines):
-        """Get the last XY coordinate in a path (end point)."""
-        last = (0.0, 0.0)
-        for line in path_lines:
-            m = re_coord_xy.search(line)
-            if m:
-                last = (float(m.group(1)), float(m.group(2)))
-        return last
-
-    def distance(p1, p2):
-        return math.hypot(p2[0] - p1[0], p2[1] - p1[1])
-
-    # Pre-compute start and end coordinates for each path
-    starts = [get_first_coord(p) for p in paths]
-    ends = [get_last_coord(p) for p in paths]
-
-    # Nearest-neighbor greedy ordering starting from origin (0, 0)
     n = len(paths)
-    visited = [False] * n
-    order = []
-    current_pos = (0.0, 0.0)
-
+    # ends[i] is where path i starts, ends[n + i] is where it finishes.
+    ends = np.array([p[0] for p in paths] + [p[-1] for p in paths])
+    todo = np.ones(2 * n, dtype=bool)
+    here = np.asarray(start, dtype=float)
+    ordered = []
     for _ in range(n):
-        best_idx = -1
-        best_dist = float('inf')
-        for i in range(n):
-            if visited[i]:
-                continue
-            d = distance(current_pos, starts[i])
-            if d < best_dist:
-                best_dist = d
-                best_idx = i
-        visited[best_idx] = True
-        order.append(best_idx)
-        current_pos = ends[best_idx]
+        away = np.where(todo, ((ends - here) ** 2).sum(axis=1), np.inf)
+        i = int(np.argmin(away))
+        todo[i % n] = todo[n + i % n] = False
+        path = paths[i] if i < n else paths[i - n][::-1]
+        ordered.append(path)
+        here = path[-1]
+    return ordered
 
-    # Calculate improvement
-    original_travel = sum(
-        distance(ends[i], starts[i + 1]) for i in range(n - 1)
-    )
-    optimized_travel = sum(
-        distance(ends[order[i]], starts[order[i + 1]]) for i in range(n - 1)
-    )
-    if original_travel > 0:
-        saved_pct = (1 - optimized_travel / original_travel) * 100
-        print(f"  Travel optimization: {saved_pct:.1f}% reduction in travel distance")
-        print(f"    Original travel: {original_travel:.1f} mm | Optimized: {optimized_travel:.1f} mm")
-    else:
-        print(f"  Travel optimization applied (single path or zero travel)")
 
-    return [paths[i] for i in order]
+def travel_length(paths):
+    """Pen up distance between the paths, in the order given."""
+    return sum(math.dist(p[-1], q[0]) for p, q in zip(paths, paths[1:]))
 
 
 # ===================================================================
@@ -1284,8 +1336,8 @@ def postprocess_gcode(raw_gcode_path, output_path, args):
     Read the G-code produced by svg2gcode (laser-oriented) and rewrite it
     as plotter-friendly G-code with Z-axis pen up/down movements.
 
-    Applies nearest-neighbor travel optimization to minimize pen-up travel
-    between paths.
+    Also drops the points too close together to be seen, orders the paths to
+    travel less, and joins the ones that touch.
 
     Mapping:
       - M3/M4 (laser on)  -> Pen Down: G1 Z<pen_down_z> F<z_speed>
@@ -1430,112 +1482,87 @@ def postprocess_gcode(raw_gcode_path, output_path, args):
     if current_segment:
         path_segments.append(current_segment)
 
-    # -- Optimize path order using nearest-neighbor --
-    print(f"  Found {len(path_segments)} path segment(s) to optimize...")
-    path_segments = optimize_travel_order(path_segments)
-
-    # -- Second pass: measure coordinate extent from all segments --
-    re_x = re.compile(r'X\s*(-?\d+\.?\d*)', re.IGNORECASE)
-    re_y = re.compile(r'Y\s*(-?\d+\.?\d*)', re.IGNORECASE)
-
-    x_min = float('inf')
-    x_max = float('-inf')
-    y_min = float('inf')
-    y_max = float('-inf')
-
+    # -- Turn the moves into lists of points: every G0 starts a new path --
+    re_xy = re.compile(r'X(-?[\d.]+) Y(-?[\d.]+)')
+    paths = []
     for segment in path_segments:
         for gline in segment:
-            mx = re_x.search(gline)
-            my = re_y.search(gline)
-            if mx:
-                xv = float(mx.group(1))
-                x_min = min(x_min, xv)
-                x_max = max(x_max, xv)
-            if my:
-                yv = float(my.group(1))
-                y_min = min(y_min, yv)
-                y_max = max(y_max, yv)
+            point = tuple(float(v) for v in re_xy.search(gline).groups())
+            if gline.startswith("G0") or not paths:
+                paths.append([point])
+            else:
+                paths[-1].append(point)
+    paths = [np.array(p) for p in paths if len(p) > 1]
+    print(f"  Found {len(paths)} path(s)")
 
-    if x_max <= x_min or y_max <= y_min:
-        print("  WARNING: Could not determine coordinate extent!")
-        rescale_x = 1.0
-        rescale_y = 1.0
-        output_width_mm = 0.0
-        output_height_mm = 0.0
-    else:
-        raw_width = x_max - x_min
-        raw_height = y_max - y_min
+    # -- Scale and shift, so that the drawing starts at (0 + origin offset) --
+    output_width_mm = output_height_mm = 0.0
+    if paths:
+        points = np.concatenate(paths)
+        low = points.min(axis=0)
+        raw_width, raw_height = points.max(axis=0) - low
         print(f"  Raw G-code extent: {raw_width:.2f} x {raw_height:.2f} (svg2gcode units)")
 
         if args.keep_svg_size:
             # svg2gcode's raw units are already mm (see get_svg_dimensions), so a
             # 1:1 rescale reproduces the SVG's own physical size exactly.
-            rescale_x = 1.0
-            rescale_y = 1.0
+            rescale_x = rescale_y = 1.0
             print("  Keep SVG Real Size enabled: ignoring Output Width / Height Scale")
-        else:
+        elif raw_width > 0 and raw_height > 0:
             # Compute scale to fit desired width, preserving aspect ratio
             rescale_x = args.width_mm / raw_width
             rescale_y = rescale_x * args.height_scale
+        else:
+            print("  WARNING: the drawing is flat, keeping its own size")
+            rescale_x = rescale_y = 1.0
 
         output_width_mm = raw_width * rescale_x
         output_height_mm = raw_height * rescale_y
-
         print(f"  Rescale factors: X={rescale_x:.4f}  Y={rescale_y:.4f}")
         print(f"  Output size: {output_width_mm:.1f} x {output_height_mm:.1f} mm")
+
+        scale = np.array([rescale_x, rescale_y])
+        origin = np.array([args.origin_x, args.origin_y])
+        # Rounded like in the file, so that touching ends are really equal.
+        paths = [np.round((p - low) * scale + origin, 3) for p in paths]
 
     # Update the size line in the header
     output_lines[size_line_idx] = f"; Size: {output_width_mm:.1f} x {output_height_mm:.1f} mm"
 
-    # -- Third pass: emit scaled G-code --
-    # We shift coordinates so that minimum becomes (0 + origin_offset)
-    x_offset = -x_min if x_min != float('inf') else 0
-    y_offset = -y_min if y_min != float('inf') else 0
+    # -- Fewer moves: each one costs the plotter time, however short it is --
+    before = sum(len(p) - 1 for p in paths)
+    separate = len(paths)
+    paths = join_touching_paths(paths)
+    if len(paths) < separate:
+        print(f"  Joined paths that touch: {separate} -> {len(paths)}")
+    paths = [simplify_path(p, args.simplify) for p in paths]
+    after = sum(len(p) - 1 for p in paths)
+    if before:
+        print(f"  Simplified within {args.simplify} mm: {before} -> {after} drawing moves "
+              f"({100 * (1 - after / before):.0f}% fewer)")
 
-    for segment in path_segments:
-        if not segment:
-            continue
+    travel_before = travel_length(paths)
+    paths = optimize_travel_order(paths)
+    print(f"  Travel between paths: {travel_before:.0f} -> {travel_length(paths):.0f} mm")
 
-        for gline in segment:
-            # Scale and offset the coordinates
-            new_parts = []
-            mx = re_x.search(gline)
-            my = re_y.search(gline)
-            xv = (float(mx.group(1)) + x_offset) * rescale_x + args.origin_x if mx else None
-            yv = (float(my.group(1)) + y_offset) * rescale_y + args.origin_y if my else None
-
-            # Rebuild the G-code line with scaled coordinates
-            if gline.startswith("G0"):
-                parts = ["G0"]
-                if xv is not None:
-                    parts.append(f"X{xv:.3f}")
-                if yv is not None:
-                    parts.append(f"Y{yv:.3f}")
-                parts.append(f"F{args.travel_speed}")
-                scaled_line = " ".join(parts)
-            else:
-                parts = ["G1"]
-                if xv is not None:
-                    parts.append(f"X{xv:.3f}")
-                if yv is not None:
-                    parts.append(f"Y{yv:.3f}")
-                parts.append(f"F{args.draw_speed}")
-                scaled_line = " ".join(parts)
-
-            if gline.startswith("G0"):
-                output_lines.append(scaled_line)
-                move_count += 1
-            else:
-                if not pen_is_down:
-                    output_lines.append(f"{pen_down_cmd}   ; Pen down")
-                    pen_is_down = True
-                output_lines.append(scaled_line)
-                move_count += 1
-
-        # Lift pen at end of this path segment
-        if pen_is_down:
-            output_lines.append(f"{pen_up_cmd}   ; Pen up")
-            pen_is_down = False
+    # -- Write the drawing --
+    here = None
+    pen_lifts = 0
+    for path in paths:
+        # Ends too close together to see a gap: carry on without a lift.
+        if here is None or math.dist(here, path[0]) > args.simplify:
+            if pen_is_down:
+                output_lines.append(f"{pen_up_cmd}   ; Pen up")
+            output_lines.append(f"G0 X{path[0][0]:.3f} Y{path[0][1]:.3f} F{args.travel_speed}")
+            output_lines.append(f"{pen_down_cmd}   ; Pen down")
+            pen_is_down = True
+            pen_lifts += 1
+            move_count += 1
+        for x, y in path[1:]:
+            output_lines.append(f"G1 X{x:.3f} Y{y:.3f} F{args.draw_speed}")
+            move_count += 1
+        here = path[-1]
+    print(f"  Pen lifts: {pen_lifts}")
 
     # -- Write plotter footer --
     output_lines.append("")
@@ -1853,6 +1880,9 @@ Examples:
                         help="Hatch angle in degrees (default: 45)")
     parser.add_argument("--hatch-crosshatch", type=str, default="false", dest="hatch_crosshatch",
                         help="Enable crosshatch (default: false)")
+    parser.add_argument("--simplify", type=float, default=0.05,
+                        help="Remove points that change the drawing by less than this, in mm "
+                             "(default: 0.05, 0 = keep every point)")
     parser.add_argument("--hatch-min-segment", type=float, default=0.0, dest="hatch_min_segment",
                         help="Discard hatch segments shorter than this, in mm (default: 0.0 = disabled). "
                              "Raise this to skip hatching thin shapes like thin letter strokes.")

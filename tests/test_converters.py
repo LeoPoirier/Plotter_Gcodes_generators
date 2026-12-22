@@ -18,8 +18,13 @@ CONVERTERS = SRC / "Gcode_converters"
 sys.path.insert(0, str(SRC))
 
 import matplotlib
+import numpy as np
 matplotlib.use("Agg")
 from Gcode_viewer_generator import parse_gcode
+
+sys.path.insert(0, str(CONVERTERS))
+from svg_to_plotter_gcode import (join_touching_paths, optimize_travel_order, simplify_path,
+                                  travel_length)
 
 SHAPES = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100mm" height="100mm">
 <g fill="none" stroke="black">
@@ -108,6 +113,77 @@ class Svg(ConverterTest):
                                         "--rapidmove", threshold)
                 drawn = sum(math.dist(m["start"], m["end"]) for m in lines)
                 self.assertAlmostEqual(drawn, length, delta=1)
+
+    def test_far_fewer_moves_for_the_same_circle(self):
+        circle = self.svg('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" '
+                          'width="100mm" height="100mm"><circle cx="50" cy="50" r="40" '
+                          'fill="none" stroke="#000"/></svg>')
+        every, _, _ = self.plot(self.CONVERTER, circle, "--keep-svg-size", "true", "--simplify", 0)
+        fewer, _, _ = self.plot(self.CONVERTER, circle, "--keep-svg-size", "true")
+        self.assertLess(len(fewer), len(every) * 0.6)
+        for m in fewer:
+            middle = [(a + b) / 2 for a, b in zip(m["start"], m["end"])]
+            for point in (m["start"], m["end"], middle):
+                self.assertAlmostEqual(math.dist(point, (40, 40)), 40, delta=0.11)
+
+    def test_touching_lines_are_drawn_in_one_go(self):
+        _, _, text = self.plot(self.CONVERTER, self.svg(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100mm" '
+            'height="100mm"><g stroke="#000" fill="none"><path d="M0 0H50"/>'
+            '<path d="M50 50V0"/><path d="M50 50L100 100"/></g></svg>'), "--keep-svg-size", "true")
+        self.assertEqual(text.count("; Pen down\n"), 1)
+
+
+class Paths(unittest.TestCase):
+    """The functions that make a plot shorter."""
+
+    def test_simplify_stays_within_the_tolerance(self):
+        rng = np.random.default_rng(1)
+        for tolerance in (0.02, 0.05, 0.5):
+            path = np.cumsum(rng.normal(size=(500, 2)) * 0.1, axis=0)
+            short = simplify_path(path, tolerance)
+            self.assertLess(len(short), len(path))
+            np.testing.assert_array_equal(short[[0, -1]], path[[0, -1]])
+            for point in path:
+                a, ab = short[:-1], np.diff(short, axis=0)
+                t = np.clip(((point - a) * ab).sum(1) / (ab ** 2).sum(1), 0, 1)
+                nearest = np.hypot(*(a + t[:, None] * ab - point).T).min()
+                self.assertLessEqual(nearest, tolerance + 1e-9)
+
+    def test_simplify_keeps_what_matters(self):
+        there_and_back = np.array([[0, 0], [10, 0], [5, 0]], float)
+        self.assertEqual(len(simplify_path(there_and_back, 0.05)), 3)
+        dot = np.array([[0, 0], [.01, .01], [.02, 0], [0, 0]], float)
+        self.assertEqual(simplify_path(dot, 0.05).tolist(), [[0, 0], [.02, 0], [0, 0]])
+        same_place = np.zeros((4, 2))
+        self.assertEqual(len(simplify_path(same_place, 0.05)), 2)
+        square = np.array([[0, 0], [9, 0], [9, 9], [0, 9], [0, 0]], float)
+        np.testing.assert_array_equal(simplify_path(square, 0.05), square)
+
+    def test_join(self):
+        def lines(paths):
+            """Every piece of line, whatever its direction."""
+            return sorted(tuple(sorted((tuple(a), tuple(b))))
+                          for p in paths for a, b in zip(p.tolist(), p[1:].tolist()))
+
+        rng = np.random.default_rng(2)
+        for _ in range(50):     # random lines on a small grid: they touch a lot
+            paths = [rng.integers(0, 5, (rng.integers(2, 5), 2)).astype(float) for _ in range(12)]
+            paths = [p for p in paths if (np.diff(p, axis=0) != 0).any(axis=1).all()]
+            joined = join_touching_paths(paths)
+            self.assertEqual(lines(joined), lines(paths))
+            self.assertLess(len(joined), len(paths))
+        dot = np.zeros((3, 2))
+        self.assertEqual(len(join_touching_paths([dot])[0]), 2)
+        self.assertEqual(join_touching_paths([]), [])
+
+    def test_order_draws_everything_once_both_ways(self):
+        lines = [np.array([[x, 0], [x, 100]], float) for x in range(10)]
+        ordered = optimize_travel_order(lines)
+        self.assertEqual(sorted(sorted(map(tuple, p)) for p in ordered),
+                         sorted(sorted(map(tuple, p)) for p in lines))
+        self.assertEqual(travel_length(ordered), 9)
+        self.assertEqual(optimize_travel_order([]), [])
 
 
 if __name__ == "__main__":
