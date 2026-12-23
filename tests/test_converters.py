@@ -18,6 +18,8 @@ CONVERTERS = SRC / "Gcode_converters"
 sys.path.insert(0, str(SRC))
 
 import matplotlib
+import numpy as np
+from PIL import Image
 matplotlib.use("Agg")
 from Gcode_viewer_generator import parse_gcode
 
@@ -108,6 +110,47 @@ class Svg(ConverterTest):
                                         "--rapidmove", threshold)
                 drawn = sum(math.dist(m["start"], m["end"]) for m in lines)
                 self.assertAlmostEqual(drawn, length, delta=1)
+
+
+class AwkwardFilesTest(ConverterTest):
+    PATH = '<path d="M10 10H90V60" fill="none" stroke="black"/>'
+
+    def size(self, text):
+        down, _, _ = self.plot("svg_to_plotter_gcode.py", self.svg(text))
+        xs = [p[0] for m in down for p in (m["start"], m["end"])]
+        ys = [p[1] for m in down for p in (m["start"], m["end"])]
+        return max(xs) - min(xs), max(ys) - min(ys)
+
+    def test_svg_with_a_picture(self):
+        w, h = self.size('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100mm" height="100mm">'
+                         f'<image width="9" height="9" href="x.png"/>{self.PATH}</svg>')
+        self.assertAlmostEqual(w / h, 80 / 50, places=1)
+
+    def test_svg_without_a_size(self):
+        w, h = self.size(f'<svg xmlns="http://www.w3.org/2000/svg">{self.PATH}</svg>')
+        self.assertAlmostEqual(w / h, 80 / 50, places=1)
+
+    def test_16_bit_grey(self):
+        """The same picture in 8 and 16 bits must give the same drawing."""
+        grey = np.tile(np.linspace(0, 255, 64).astype(np.uint8), (64, 1))
+        Image.fromarray(grey).save(self.dir / "8.png")
+        Image.fromarray(grey.astype(np.uint16) * 257).save(self.dir / "16.png")
+        for converter in ("png_to_plotter_gcode.py", "Gcode_converters_image_to_gcode_continous_s.py"):
+            with self.subTest(converter):
+                draw = [[m["end"] for m in self.plot(converter, self.dir / f)[0]] for f in ("8.png", "16.png")]
+                self.assertTrue(draw[0])
+                self.assertEqual(*draw)
+
+    def test_broken_files_say_so(self):
+        for name, converter in (("bad.svg", "svg_to_plotter_gcode.py"), ("bad.png", "png_to_plotter_gcode.py"),
+                                ("bad.png", "Gcode_converters_image_to_gcode_continous_s.py")):
+            with self.subTest(converter):
+                (self.dir / name).write_text("<svg")
+                run = subprocess.run([sys.executable, str(CONVERTERS / converter), str(self.dir / name),
+                                      str(self.dir / "out.gcode")], capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("ERROR: Could not read", run.stderr)
+                self.assertNotIn("Traceback", run.stderr)
 
 
 if __name__ == "__main__":
