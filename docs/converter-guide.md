@@ -9,13 +9,13 @@ This document explains how to create new G-code converter scripts that plug into
 ## Folder Structure
 
 ```
-Plotter/
+run_plotter.sh, run_plotter.bat     ← Launchers for Linux and Windows
+Src/
 ├── plotter_gui.py                  ← Main GUI application
-├── run_plotter.bat                 ← Windows double-click launcher
 └── Gcode_converters/               ← All converters live here
-    ├── image_to_gcode_continous_s.py
-    ├── your_new_converter.py
-    └── another_converter.py
+    ├── image_to_gcode_continuous_s.py
+    ├── image_to_gcode_continuous_s.png   ← Its picture, optional
+    └── your_new_converter.py
 ```
 
 ---

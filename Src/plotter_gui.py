@@ -20,8 +20,8 @@ Folder structure:
       run_plotter.bat
       Gcode_converters/
         default.conf                     <- auto-generated defaults
-        image_to_gcode_continous_s.py
-        image_to_gcode_continous_s.png   <- optional illustration
+        image_to_gcode_continuous_s.py
+        image_to_gcode_continuous_s.png   <- optional illustration
         some_other_converter.py
         some_other_converter.png         <- optional illustration
         ...

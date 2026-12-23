@@ -1,12 +1,7 @@
-# Ignore all contents of the Temp folder
-/Src/Temp
+# Made by the program
+/Src/Temp/
+/Src/Gcode_converters/default.conf
 
-# Ignore the default config file
-Src/Gcode_converters/default.conf
-
-# Python bytecode
+# Python
 __pycache__/
-*.pyc
-
-# Virtualenv (explicit, belt-and-suspenders)
 .venv/

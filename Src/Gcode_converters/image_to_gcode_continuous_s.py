@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-image_to_gcode_continous_s.py — Convert an image to a single continuous
+image_to_gcode_continuous_s.py — Convert an image to a single continuous
 oscillating line G-code for a CoreXY pen plotter (no pen lift needed).
 
 Supports --get-params flag to report available parameters to the GUI.
 
 Usage:
-    python image_to_gcode_continous_s.py input.png output.gcode [options]
-    python image_to_gcode_continous_s.py --get-params
+    python image_to_gcode_continuous_s.py input.png output.gcode [options]
+    python image_to_gcode_continuous_s.py --get-params
 """
 
 import argparse
@@ -31,7 +31,7 @@ CONVERTER_INFO = {
     ),
     "author": "Plotter project",
     "version": "1.0",
-    "illustration": "image_to_gcode_continous_s.png",
+    "illustration": "image_to_gcode_continuous_s.png",
     "parameters": [
         {
             "name": "width",

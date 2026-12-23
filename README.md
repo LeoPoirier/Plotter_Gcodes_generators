@@ -12,6 +12,8 @@ python -m venv .venv
 ./run_plotter.sh
 ```
 
+**On a network drive,** create the environment in `~/.local/share/plotter-gcodes/venv` instead of `.venv`, and start with `bash run_plotter.sh`.
+
 On Windows, install the requirements and double-click `run_plotter.bat`. SVG files also need the Cairo library there.
 
 Choose a converter, choose a file, press **Generate G-code**, then look at the result with the preview before you plot it. The program remembers your last settings.
@@ -36,7 +38,7 @@ Millimetres, absolute positions. A file starts with `G28` (home), and ends at X0
 
 ## Add a converter
 
-Drop a Python file into `Src/Gcode_converters/` and it appears in the menu. See the [guide](Src/CONVERTER_DEV_GUIDE.md).
+Drop a Python file into `Src/Gcode_converters/` and it appears in the menu. See the [guide](docs/converter-guide.md).
 
 ```bash
 .venv/bin/python -m unittest discover tests     # test all converters

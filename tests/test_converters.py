@@ -277,7 +277,7 @@ class OneLine(ConverterTest):
 
 
 class SPattern(ConverterTest):
-    CONVERTER = "Gcode_converters_image_to_gcode_continous_s.py"
+    CONVERTER = "image_to_gcode_continuous_s.py"
 
     def picture(self, mode, size, colour, box=None):
         image = Image.new(mode, size, colour)
@@ -387,7 +387,7 @@ class AwkwardFilesTest(ConverterTest):
         grey = np.tile(np.linspace(0, 255, 64).astype(np.uint8), (64, 1))
         Image.fromarray(grey).save(self.dir / "8.png")
         Image.fromarray(grey.astype(np.uint16) * 257).save(self.dir / "16.png")
-        for converter in ("png_to_plotter_gcode.py", "Gcode_converters_image_to_gcode_continous_s.py"):
+        for converter in ("png_to_plotter_gcode.py", "image_to_gcode_continuous_s.py"):
             with self.subTest(converter):
                 draw = [[m["end"] for m in self.plot(converter, self.dir / f)[0]] for f in ("8.png", "16.png")]
                 self.assertTrue(draw[0])
@@ -395,7 +395,7 @@ class AwkwardFilesTest(ConverterTest):
 
     def test_broken_files_say_so(self):
         for name, converter in (("bad.svg", "svg_to_plotter_gcode.py"), ("bad.png", "png_to_plotter_gcode.py"),
-                                ("bad.png", "Gcode_converters_image_to_gcode_continous_s.py")):
+                                ("bad.png", "image_to_gcode_continuous_s.py")):
             with self.subTest(converter):
                 (self.dir / name).write_text("<svg")
                 run = subprocess.run([sys.executable, str(CONVERTERS / converter), str(self.dir / name),
