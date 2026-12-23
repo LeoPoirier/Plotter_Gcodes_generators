@@ -56,6 +56,10 @@ CONVERTER_INFO = {
                "Width of the drawing. The height follows from its proportions"),
         switch("keep_svg_size", "Keep SVG Real Size", False,
                "Use the size written in the SVG and ignore Output Width"),
+        switch("keep_margins", "Keep Page Margins", False,
+               "Put the corner of the page at the origin instead of the corner of the "
+               "drawing, to plot on paper of the same size. Output Width is then the "
+               "width of the page"),
         number("origin_x", "Origin X Offset", 0.0, 0.0, 500.0, 1.0, "mm",
                "Move the drawing to the right"),
         number("origin_y", "Origin Y Offset", 0.0, 0.0, 500.0, 1.0, "mm",
@@ -273,6 +277,7 @@ class Drawing:
         # (kind, geometry, colour, opaque, clips); kind is "line" or "fill"
         self.items = []
         self.images = 0
+        self.page = None        # width and height
 
 
 def make_pen_surface():
@@ -427,6 +432,7 @@ def read_svg(path, tolerance_mm, width_mm):
     # Cairo keeps 8 bits after the point, so work on a big page.
     scale = 20000 / max(width, height)
     drawing = Drawing()
+    drawing.page = np.array([width, height]) * scale
     drawing.images = sum(1 for node in walk(tree) if node.tag == "image")
     PenSurface(tree, drawing, max(tolerance_mm, 0.005) / 4 * 20000 / width_mm, scale)
     return drawing, 25.4 / 96 / scale
@@ -468,6 +474,8 @@ def pen_paths(drawing, args, real_mm):
         return {}, (0, 0)
     points = np.concatenate(everything)
     low, high = points.min(axis=0), points.max(axis=0)
+    if args.keep_margins:
+        low, high = np.zeros(2), drawing.page
     size = high - low
     scale = real_mm if args.keep_svg_size or size[0] == 0 else args.width_mm / size[0]
     origin = np.array([args.origin_x, args.origin_y])
