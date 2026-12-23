@@ -115,7 +115,7 @@ CONVERTER_INFO = {
             "step": 0.1,
             "unit": "pts/mm",
             "label": "Resolution",
-            "description": "Sample points per mm of travel. Higher = smoother but larger file"
+            "description": "Sample points per mm of travel. Every wave always gets its top and bottom; more than 4x the frequency makes them rounder, but the file larger"
         }
     ]
 }
@@ -125,8 +125,24 @@ CONVERTER_INFO = {
 # Image processing & G-code generation
 # ══════════════════════════════════════════════════════════════════════════════
 
+def open_image(path):
+    """Open an image, or stop with a clear message. 16-bit greys become 8-bit."""
+    try:
+        img = Image.open(path)
+        img.load()
+    except OSError as e:
+        print(f"ERROR: Could not read this image: {e}", file=sys.stderr)
+        sys.exit(1)
+    if img.mode.startswith('I'):
+        # Pillow would cut these at 255, which makes nearly everything white
+        img = Image.fromarray((np.asarray(img).clip(0, 65535) / 257).astype(np.uint8))
+    return img
+
+
 def load_and_prepare_image(image_path, num_lines, points_per_line):
-    img = Image.open(image_path).convert('L')
+    img = open_image(image_path).convert('RGBA')
+    # Transparent means paper, not black.
+    img = Image.alpha_composite(Image.new('RGBA', img.size, 'white'), img).convert('L')
     img = img.filter(ImageFilter.GaussianBlur(radius=1))
     img_resized = img.resize((points_per_line, num_lines), Image.LANCZOS)
     pixels = np.array(img_resized, dtype=np.float64) / 255.0
@@ -169,12 +185,23 @@ def generate_gcode(darkness, width, height, frequency, max_amplitude,
             f"{num_points} point(s) per line; need at least 2. Increase width or resolution."
         )
 
+    # Every wave gets a point exactly on its top and bottom, or its height would
+    # depend on where the points happen to fall. A high resolution adds points in
+    # between, for rounder waves.
+    points_per_half_wave = max(1, round(resolution / (2 * frequency)))
+    phases = np.pi / 2 + np.pi / points_per_half_wave * np.arange(
+        -points_per_half_wave, 2 * frequency * width * points_per_half_wave + 1)
+    along = phases / (2 * np.pi * frequency)
+    inside = (along > 0) & (along < width)
+    waves = np.concatenate([[0.0], np.sin(phases[inside]), [0.0]])
+    along = np.concatenate([[0.0], along[inside], [width]])
+
     for line_idx in range(num_lines):
         y_center = height - (line_idx + 0.5) * line_spacing
         going_right = (line_idx % 2 == 0)
 
-        for pt in range(num_points):
-            t = pt / (num_points - 1)
+        for distance, wave in zip(along, waves):
+            t = distance / width
 
             if going_right:
                 x = t * width
@@ -186,10 +213,7 @@ def generate_gcode(darkness, width, height, frequency, max_amplitude,
             pixel_idx = max(0, min(pixel_idx, points_per_line - 1))
             dark = darkness[line_idx, pixel_idx]
 
-            distance_along = t * width
-            phase = 2.0 * np.pi * frequency * distance_along
-            amplitude = dark * max_amplitude
-            y = y_center + amplitude * np.sin(phase)
+            y = y_center + dark * max_amplitude * wave
 
             gcode_lines.append(f"G1 X{x:.3f} Y{y:.3f} F{feedrate}")
             total_points += 1

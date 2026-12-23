@@ -329,6 +329,20 @@ CONVERTER_INFO = {
 # IMAGE PREPROCESSING
 # ═══════════════════════════════════════════════════════════════════
 
+def open_image(path):
+    """Open an image, or stop with a clear message. 16-bit greys become 8-bit."""
+    try:
+        img = Image.open(path)
+        img.load()
+    except OSError as e:
+        print(f"ERROR: Could not read this image: {e}", file=sys.stderr)
+        sys.exit(1)
+    if img.mode.startswith('I'):
+        # Pillow would cut these at 255, which makes nearly everything white
+        img = Image.fromarray((np.asarray(img).clip(0, 65535) / 257).astype(np.uint8))
+    return img
+
+
 def load_and_preprocess(input_path, args):
     """
     Load image, composite RGBA on white, convert to grayscale,
@@ -336,7 +350,7 @@ def load_and_preprocess(input_path, args):
     Returns: grayscale numpy array, width_mm, height_mm, scale (px per mm)
     """
     print(f"Loading image: {input_path}")
-    img = Image.open(input_path)
+    img = open_image(input_path)
 
     # Handle RGBA: composite on white background
     if img.mode == 'RGBA':
@@ -597,59 +611,34 @@ def generate_hatch_paths(gray, args, width_mm, height_mm, px_per_mm):
 # TRAVEL OPTIMIZATION: Nearest-neighbor path ordering (greedy)
 # ═══════════════════════════════════════════════════════════════════
 
-def optimize_travel_order(paths):
+def optimize_travel_order(paths, start=(0.0, 0.0)):
     """
-    Reorder path segments using greedy nearest-neighbor heuristic.
-    Each path is a list of (x, y) tuples.
-    Picks the closest unvisited segment start to the current position.
-    No segment reversal.
-    Returns reordered list of paths.
+    Order the paths so the pen travels less: always go to the nearest end of a
+    path not drawn yet, and draw it backwards if that end is its last point.
+
+    paths: list of paths, each a list of (x, y) points. Returns the reordered list.
     """
-    if len(paths) <= 1:
+    if not paths:
         return paths
-
     n = len(paths)
-    starts = [p[0] for p in paths]
-    ends = [p[-1] for p in paths]
-
-    visited = [False] * n
-    order = []
-    current_pos = (0.0, 0.0)
-
+    # ends[i] is where path i starts, ends[n + i] is where it finishes.
+    ends = np.array([p[0] for p in paths] + [p[-1] for p in paths])
+    todo = np.ones(2 * n, dtype=bool)
+    here = np.asarray(start, dtype=float)
+    ordered = []
     for _ in range(n):
-        best_idx = -1
-        best_dist = float('inf')
-        for i in range(n):
-            if visited[i]:
-                continue
-            d = math.hypot(current_pos[0] - starts[i][0],
-                           current_pos[1] - starts[i][1])
-            if d < best_dist:
-                best_dist = d
-                best_idx = i
-        visited[best_idx] = True
-        order.append(best_idx)
-        current_pos = ends[best_idx]
+        away = np.where(todo, ((ends - here) ** 2).sum(axis=1), np.inf)
+        i = int(np.argmin(away))
+        todo[i % n] = todo[n + i % n] = False
+        path = paths[i] if i < n else paths[i - n][::-1]
+        ordered.append(path)
+        here = path[-1]
+    return ordered
 
-    # Calculate improvement
-    original_travel = sum(
-        math.hypot(ends[i][0] - starts[i+1][0], ends[i][1] - starts[i+1][1])
-        for i in range(n - 1)
-    )
-    optimized_travel = sum(
-        math.hypot(ends[order[i]][0] - starts[order[i+1]][0],
-                   ends[order[i]][1] - starts[order[i+1]][1])
-        for i in range(n - 1)
-    )
 
-    if original_travel > 0:
-        saved_pct = (1 - optimized_travel / original_travel) * 100
-        print(f"  Travel optimization: {saved_pct:.1f}% reduction")
-        print(f"    Original: {original_travel:.1f} mm | Optimized: {optimized_travel:.1f} mm")
-    else:
-        print("  Travel optimization applied (minimal travel)")
-
-    return [paths[i] for i in order]
+def travel_length(paths):
+    """Pen up distance between the paths, in the order given."""
+    return sum(math.dist(p[-1], q[0]) for p, q in zip(paths, paths[1:]))
 
 
 # ═══════════════════════════════════════════════════════════════════
