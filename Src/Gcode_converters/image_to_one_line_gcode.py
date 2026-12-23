@@ -76,7 +76,10 @@ CONVERTER_INFO = {
 def load_darkness(path, longest, contrast, invert):
     """The photo as an array from 0 (leave empty) to 1 (as dark as possible)."""
     from PIL import Image, ImageOps
-    image = ImageOps.exif_transpose(Image.open(path)).convert("RGBA")
+    image = ImageOps.exif_transpose(Image.open(path))
+    if image.mode.startswith("I"):      # 16-bit grey: Pillow would cut it at 255
+        image = Image.fromarray((np.asarray(image).clip(0, 65535) / 257).astype(np.uint8))
+    image = image.convert("RGBA")
     image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image).convert("L")
     k = longest / max(image.size)
     image = image.resize([max(2, round(s * k)) for s in image.size], Image.LANCZOS)
