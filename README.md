@@ -23,7 +23,7 @@ Choose a converter, choose a file, press **Generate G-code**, then look at the r
 | Converter | For | |
 |---|---|---|
 | Continuous S-Pattern | Photos | Horizontal lines that wave where the photo is dark. No pen lifts |
-| Photo in One Line | Photos | One wandering line, or a spiral. No pen lifts |
+| Photo in One Line | Photos | One wandering line, a spiral, or a maze. No pen lifts, except between separate parts of a maze |
 | Image to Plotter | Photos, logos | Outlines and hatching |
 | SVG to Plotter | SVG | Every path of the drawing, with optional hatching |
 | SVG Artwork | SVG | What a browser shows: text, colours, shading, no hidden lines |

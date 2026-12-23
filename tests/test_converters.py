@@ -264,6 +264,36 @@ class OneLine(ConverterTest):
         self.assertGreater(self.ink(lines, 35, 60), 1.3 * self.ink(lines, 60, 85))
         self.assertTrue(all(math.dist(m["end"], (60, 25)) <= 25.01 for m in lines))
 
+    def test_maze_is_one_line_through_the_dark_part(self):
+        for pattern in (1, 2, 3, 4):
+            with self.subTest(pattern):
+                lines = self.check("--maze", "true", "--maze-cell", 5, "--maze-pattern", pattern)
+                self.assertEqual(self.ink(lines, 60, 111), 0)
+                # 10 x 10 cells: every quarter of a cell once, 2.5 mm further each time
+                self.assertAlmostEqual(self.ink(lines, 0, 60), 4 * 100 * 2.5, places=2)
+                self.assertEqual(lines[0]["start"], lines[-1]["end"])
+                dots = set()
+                for m in lines:
+                    n = round(math.dist(m["start"], m["end"]) / 2.5)
+                    for i in range(n):
+                        dots.add(tuple(round(a + (b - a) * i / n, 2) for a, b in zip(m["start"], m["end"])))
+                self.assertEqual(len(dots), 400)        # so it never crosses itself
+
+    def test_maze_walls(self):
+        lines, _, _ = self.plot(self.CONVERTER, self.photo(), "--width-mm", 100, "--contrast", 1,
+                                "--maze", "true", "--maze-walls", "true", "--maze-cell", 5)
+        # 220 walls around 100 cells, and 99 of them opened
+        self.assertAlmostEqual(self.ink(lines, -1, 101), (220 - 99) * 5, places=2)
+
+    def test_maze_fills_every_dark_part(self):
+        image = Image.new("L", (200, 100), 255)
+        image.paste(0, (0, 0, 50, 100))
+        image.paste(0, (150, 0, 200, 100))
+        image.save(self.dir / "two.png")
+        lines, _, text = self.plot(self.CONVERTER, self.dir / "two.png", "--width-mm", 100, "--maze", "true")
+        self.assertEqual(text.count("; Pen down\n"), 2)
+        self.assertAlmostEqual(self.ink(lines, 0, 50), self.ink(lines, 50, 101), delta=1)
+
     def test_same_photo_same_drawing(self):
         self.assertEqual(self.check("--points", 500), self.check("--points", 500))
 

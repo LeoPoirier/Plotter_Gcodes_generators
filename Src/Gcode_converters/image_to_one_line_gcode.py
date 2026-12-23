@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-image_to_one_line_gcode.py - draws a photo with a single line, never lifting the pen
+image_to_one_line_gcode.py - draws a photo with a single line, without lifting the pen
 
-Two styles:
+Three styles:
   - Wandering line: scatters points, denser where the photo is dark, then finds
     a short way through all of them (the "travelling salesman" problem).
   - Spiral: one spiral from the middle to the edge, that shakes where it's dark.
+  - Maze: fills the dark parts with a maze. One line for each separate dark part.
 
 Usage:
     python image_to_one_line_gcode.py input.jpg output.gcode [options]
@@ -16,6 +17,7 @@ import argparse
 import json
 import math
 import os
+import random
 import sys
 import time
 
@@ -37,8 +39,9 @@ CONVERTER_INFO = {
     "name": "Photo in One Line",
     "description": (
         "Draws a photo with a single line, without ever lifting the pen: either a line "
-        "that wanders through the picture and gets denser in the dark parts, or a "
-        "spiral that shakes where it's dark. Works best with strong contrasts."
+        "that wanders through the picture and gets denser in the dark parts, a spiral "
+        "that shakes where it's dark, or a maze that fills the dark parts. "
+        "Works best with strong contrasts."
     ),
     "author": "Plotter",
     "version": "1.0",
@@ -47,11 +50,25 @@ CONVERTER_INFO = {
                "Width of the drawing. The height follows from the photo"),
         number("points", "Points", 6000, 500, 20000, 100, "",
                "Points the line goes through. More gives more detail and a longer plot. "
-               "Not used by the spiral", "int"),
+               "Only for the wandering line", "int"),
         switch("spiral", "Spiral", False,
                "Draw a shaking spiral instead of a wandering line. Crops to a circle"),
         number("spiral_spacing", "Spiral Spacing", 2.0, 0.5, 10.0, 0.1, "mm",
                "Distance between the turns of the spiral"),
+        switch("maze", "Maze", False,
+               "Fill the dark parts with a maze instead. If the photo has several separate "
+               "dark parts, the pen is lifted between them"),
+        number("maze_cell", "Maze Corridor", 3.0, 0.5, 20.0, 0.1, "mm",
+               "Width of the corridors. Smaller shows more detail and takes longer"),
+        number("maze_darkness", "Maze Darkness", 0.35, 0.05, 0.95, 0.05, "",
+               "How dark a part must be to be filled. Lower fills more of the photo"),
+        number("maze_pattern", "Maze Pattern", 1, 1, 4, 1, "",
+               "1 = long winding corridors, 2 = many short branches, 3 = diagonal, "
+               "4 = horizontal", "int"),
+        number("maze_number", "Maze Number", 1, 1, 9999, 1, "",
+               "Another number gives another maze", "int"),
+        switch("maze_walls", "Maze Walls", False,
+               "Draw the walls, like a maze to solve, instead of one line. Lifts the pen often"),
         number("contrast", "Contrast", 1.5, 0.3, 4.0, 0.1, "",
                "Higher leaves the light parts emptier"),
         switch("invert", "Invert", False, "Draw the light parts, for a white pen on black paper"),
@@ -245,6 +262,178 @@ def spiral_line(darkness, size_mm, spacing):
 
 
 # ===================================================================
+# MAZE
+# ===================================================================
+
+def dark_parts(dark):
+    """The separate dark parts of the grid, as lists of (row, column)."""
+    left = set(zip(*(i.tolist() for i in np.nonzero(dark))))
+    parts = []
+    for first in sorted(left):
+        if first not in left:
+            continue
+        left.discard(first)
+        part = [first]
+        for r, c in part:               # grows while we walk through it
+            for cell in ((r, c + 1), (r + 1, c), (r, c - 1), (r - 1, c)):
+                if cell in left:
+                    left.discard(cell)
+                    part.append(cell)
+        parts.append(part)
+    return parts
+
+
+def open_corridors(part, pattern, rng):
+    """
+    Turn one dark part into a maze: the pairs of cells without a wall between
+    them. There is exactly one way from any cell to any other.
+    """
+    cells = set(part)
+
+    def beside(cell):
+        r, c = cell
+        return [n for n in ((r, c + 1), (r + 1, c), (r, c - 1), (r - 1, c)) if n in cells]
+
+    opened = set()
+    if pattern in (1, 2):               # walk on from the last cell, or from any cell
+        first = rng.choice(part)
+        seen, active = {first}, [first]
+        while active:
+            i = -1 if pattern == 1 else rng.randrange(len(active))
+            new = [n for n in beside(active[i]) if n not in seen]
+            if new:
+                cell = rng.choice(new)
+                opened.add(frozenset((active[i], cell)))
+                seen.add(cell)
+                active.append(cell)
+            else:
+                active[i] = active[-1]
+                active.pop()
+        return opened
+
+    group = {cell: cell for cell in cells}
+
+    def find(cell):
+        while group[cell] != cell:
+            group[cell] = group[group[cell]]
+            cell = group[cell]
+        return cell
+
+    def connect(a, b):
+        if find(a) != find(b):
+            group[find(a)] = find(b)
+            opened.add(frozenset((a, b)))
+
+    run = []
+    for r, c in sorted(cells):
+        up, right = (r - 1, c), (r, c + 1)
+        if pattern == 3:                # every cell opens up or to the left
+            ways = [n for n in (up, (r, c - 1)) if n in cells]
+            if ways:
+                connect((r, c), rng.choice(ways))
+        else:                           # rows, with one way up from every stretch
+            run.append((r, c))
+            ups = [(y, x) for y, x in run if (y - 1, x) in cells]
+            if right in cells and not (ups and rng.random() < 0.3):
+                connect((r, c), right)
+            else:
+                if ups:
+                    y, x = rng.choice(ups)
+                    connect((y, x), (y - 1, x))
+                run = []
+    # In a part with an odd shape those two leave pieces apart: connect them.
+    rest = [(cell, n) for cell in sorted(cells) for n in beside(cell)]
+    rng.shuffle(rest)
+    for a, b in rest:
+        connect(a, b)
+    return opened
+
+
+def around_corridors(part, opened):
+    """
+    One closed line that goes around all corridors, along both sides of each,
+    so it never crosses itself or draws anything twice. Points are (x, y) in cells.
+    """
+    links = {}
+
+    def link(a, b):
+        links.setdefault(a, []).append(b)
+        links.setdefault(b, []).append(a)
+
+    # Every cell has four corners: (2 * row + 0 or 1, 2 * column + 0 or 1)
+    for r, c in part:
+        y, x = 2 * r, 2 * c
+        if frozenset(((r, c), (r, c + 1))) in opened:
+            link((y, x + 1), (y, x + 2))
+            link((y + 1, x + 1), (y + 1, x + 2))
+        else:
+            link((y, x + 1), (y + 1, x + 1))
+        if frozenset(((r, c), (r + 1, c))) in opened:
+            link((y + 1, x), (y + 2, x))
+            link((y + 1, x + 1), (y + 2, x + 1))
+        else:
+            link((y + 1, x), (y + 1, x + 1))
+        if frozenset(((r, c), (r, c - 1))) not in opened:
+            link((y, x), (y + 1, x))
+        if frozenset(((r, c), (r - 1, c))) not in opened:
+            link((y, x), (y, x + 1))
+    first = (2 * part[0][0], 2 * part[0][1])
+    line, before, here = [first], None, first
+    while True:
+        a, b = links[here]
+        before, here = here, (b if a == before else a)
+        line.append(here)
+        if here == first:
+            break
+    return np.array([(x / 2 + 0.25, y / 2 + 0.25) for y, x in line])
+
+
+def maze_walls(part, opened):
+    """The walls between and around the corridors, as straight lines in cells."""
+    down, across = {}, {}               # x -> rows, y -> columns
+    for r, c in part:
+        for other, lines, at, place in (((r, c - 1), down, c, r), ((r, c + 1), down, c + 1, r),
+                                        ((r - 1, c), across, r, c), ((r + 1, c), across, r + 1, c)):
+            if frozenset(((r, c), other)) not in opened:
+                lines.setdefault(at, set()).add(place)
+    walls = []
+    for lines, upright in ((down, True), (across, False)):
+        for at, places in sorted(lines.items()):
+            for start in sorted(p for p in places if p - 1 not in places):
+                end = start
+                while end in places:
+                    end += 1
+                ends = ((at, start), (at, end)) if upright else ((start, at), (end, at))
+                walls.append(np.array(ends, dtype=float))
+    return walls
+
+
+def maze_lines(darkness, size_mm, cell, how_dark, pattern, number, walls):
+    """The lines in mm, x to the right and y down."""
+    import cv2
+    from svg_to_plotter_gcode import join_touching_paths, optimize_travel_order
+    cols, rows = (max(1, round(s / cell)) for s in size_mm)
+    if cols * rows > 400_000:
+        sys.exit("ERROR: Too many corridors. Raise Maze Corridor")
+    dark = cv2.resize(darkness, (cols, rows), interpolation=cv2.INTER_AREA) > how_dark
+    parts = dark_parts(dark)
+    parts = [p for p in parts if len(p) >= 4] or parts      # leave out specks
+    rng = random.Random(number)
+    lines = []
+    for part in parts:
+        opened = open_corridors(part, pattern, rng)
+        if walls:
+            lines += maze_walls(part, opened)
+        else:
+            lines.append(around_corridors(part, opened))
+    scale = np.array([size_mm[0] / cols, size_mm[1] / rows])
+    print(f"Maze of {sum(map(len, parts))} cells in {len(parts)} part(s)")
+    lines = [line * scale for line in lines]
+    return optimize_travel_order(join_touching_paths(lines) if walls else lines,
+                                 start=(0.0, size_mm[1]))
+
+
+# ===================================================================
 # OUTPUT
 # ===================================================================
 
@@ -261,43 +450,55 @@ def convert(args):
     h, w = darkness.shape
     size = (args.width_mm, args.width_mm * h / w)
 
-    if args.spiral:
-        line = spiral_line(darkness, size, args.spiral_spacing)
+    if args.maze:
+        style = "maze"
+        lines = maze_lines(darkness, size, args.maze_cell, args.maze_darkness,
+                           args.maze_pattern, args.maze_number, args.maze_walls)
+    elif args.spiral:
+        style = "spiral"
+        lines = [spiral_line(darkness, size, args.spiral_spacing)]
     else:
+        style = "wandering line"
         if darkness.sum() < 1:
             sys.exit("ERROR: Nothing to draw: the photo is empty")
         line = wandering_line(darkness, args.points)
-        if line is not None:
-            line = line * args.width_mm / w
-    if line is None or len(line) < 2:
+        lines = [] if line is None else [line * args.width_mm / w]
+    lines = [simplify_path(line, 0.03) for line in lines if len(line) > 1]
+    if not lines:
         sys.exit("ERROR: Nothing to draw")
-
-    line = simplify_path(line, 0.03)
-    line = np.stack([line[:, 0] + args.origin_x, size[1] - line[:, 1] + args.origin_y], axis=1)
-    line = np.round(line, 3)
-    length = np.hypot(*np.diff(line, axis=0).T).sum()
+    lines = [np.round(np.stack([line[:, 0] + args.origin_x,
+                                size[1] - line[:, 1] + args.origin_y], axis=1), 3)
+             for line in lines]
+    length = sum(np.hypot(*np.diff(line, axis=0).T).sum() for line in lines)
+    moves = sum(len(line) - 1 for line in lines)
 
     out = [
         "; ==========================================",
         "; Photo in one line",
         f"; Input: {os.path.basename(args.input)}",
         f"; Size: {size[0]:.1f} x {size[1]:.1f} mm",
-        f"; Style: {'spiral' if args.spiral else 'wandering line'}, {length / 1000:.1f} m of ink",
+        f"; Style: {style}, {length / 1000:.1f} m of ink",
         "; ==========================================",
         "", "G21          ; Millimetres", "G90          ; Absolute positioning",
         "G28          ; Home", "",
         f"G1 Z{args.pen_up_z} F{args.z_speed}   ; Pen up",
-        f"G0 X{line[0][0]:.3f} Y{line[0][1]:.3f} F{args.travel_speed}",
-        f"G1 Z{args.pen_down_z} F{args.z_speed}   ; Pen down",
-        *(f"G1 X{x:.3f} Y{y:.3f} F{args.draw_speed}" for x, y in line[1:]),
-        f"G1 Z{args.pen_up_z} F{args.z_speed}   ; Pen up", "",
-        f"G0 X0 Y0 F{args.travel_speed}   ; Return to origin",
+    ]
+    for line in lines:
+        out += [
+            f"G0 X{line[0][0]:.3f} Y{line[0][1]:.3f} F{args.travel_speed}",
+            f"G1 Z{args.pen_down_z} F{args.z_speed}   ; Pen down",
+            *(f"G1 X{x:.3f} Y{y:.3f} F{args.draw_speed}" for x, y in line[1:]),
+            f"G1 Z{args.pen_up_z} F{args.z_speed}   ; Pen up",
+        ]
+    out += [
+        "", f"G0 X0 Y0 F{args.travel_speed}   ; Return to origin",
         "M18              ; Disable motors",
     ]
     with open(args.output, "w") as f:
         f.write("\n".join(out) + "\n")
     print(f"Output size: {size[0]:.1f} x {size[1]:.1f} mm")
-    print(f"One line of {length / 1000:.1f} m, {len(line) - 1} moves, no pen lifts")
+    lifts = f"{len(lines)} lines" if len(lines) > 1 else "one line, no pen lifts"
+    print(f"{length / 1000:.1f} m in {moves} moves, {lifts}")
     print(f"G-code written to: {args.output}")
 
 
