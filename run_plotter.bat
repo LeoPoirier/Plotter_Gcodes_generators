@@ -7,7 +7,7 @@ REM ============================================================
 cd /d "%~dp0"
 pythonw Src/plotter_gui.py 2>nul
 if errorlevel 1 (
-    python plotter_gui.py
+    python Src/plotter_gui.py
     if errorlevel 1 (
         echo.
         echo ERROR: Python not found. Make sure Python is installed and added to PATH.
