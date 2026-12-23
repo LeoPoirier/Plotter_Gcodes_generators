@@ -192,6 +192,15 @@ class SvgArtwork(ConverterTest):
         self.assertAlmostEqual(grey, black * 0.47, delta=150)
         self.assertAlmostEqual(white, 0, delta=0.2)
 
+    def test_keep_page_margins(self):
+        card = self.svg('<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 -10 100 200" '
+                        'width="50mm" height="100mm"><path fill="none" stroke="#000" '
+                        'd="M10 10H50V30H10Z"/></svg>')
+        for options, box in ((("--keep-svg-size", "true"), (10, 80, 30, 90)),
+                             (("--width-mm", 100), (20, 160, 60, 180))):
+            lines, _, _ = self.plot(self.CONVERTER, card, "--keep-margins", "true", *options)
+            self.assertBox(lines, *box)
+
     def test_colours(self):
         body = '<path stroke="red" d="M10 10h9"/><path stroke="blue" d="M10 20h9"/>'
         _, _, text = self.art(body, "--pause-colours", "true")
