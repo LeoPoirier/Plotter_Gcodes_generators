@@ -261,7 +261,11 @@ def get_svg_dimensions(svg_path):
     """
     import xml.etree.ElementTree as ET
 
-    tree = ET.parse(svg_path)
+    try:
+        tree = ET.parse(svg_path)
+    except ET.ParseError as e:
+        print(f"ERROR: Could not read this SVG: {e}", file=sys.stderr)
+        sys.exit(1)
     root = tree.getroot()
 
     # Unit to mm conversion factors (CSS/SVG standard at 96 dpi)
@@ -1163,7 +1167,24 @@ def preprocess_svg(input_path, tmp_dir):
             elem.set('style', with_unit.sub('', elem.get('style')))
             widths_removed += 1
 
-    if converted_count == 0 and widths_removed == 0:
+    # svg2gcode stops on some pictures, and a pen can't draw them anyway
+    pictures = 0
+    for parent in list(root.iter()):
+        for child in list(parent):
+            if isinstance(child.tag, str) and child.tag.split('}')[-1] == 'image':
+                parent.remove(child)
+                pictures += 1
+    if pictures:
+        print(f"  Left out {pictures} embedded picture(s): only lines can be plotted")
+
+    # svg2gcode needs a size. Without one, browsers use 300 x 150.
+    no_size = not root.get('viewBox') and not (root.get('width') and root.get('height'))
+    if no_size:
+        root.set('width', root.get('width') or '300')
+        root.set('height', root.get('height') or '150')
+        print("  This SVG has no size, using 300 x 150 like a browser")
+
+    if not (converted_count or widths_removed or pictures or no_size):
         print("  No shapes needed conversion (SVG may already use <path> elements)")
         return input_path  # Return original, no changes needed
 

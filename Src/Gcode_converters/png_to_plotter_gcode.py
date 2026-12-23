@@ -329,6 +329,20 @@ CONVERTER_INFO = {
 # IMAGE PREPROCESSING
 # ═══════════════════════════════════════════════════════════════════
 
+def open_image(path):
+    """Open an image, or stop with a clear message. 16-bit greys become 8-bit."""
+    try:
+        img = Image.open(path)
+        img.load()
+    except OSError as e:
+        print(f"ERROR: Could not read this image: {e}", file=sys.stderr)
+        sys.exit(1)
+    if img.mode.startswith('I'):
+        # Pillow would cut these at 255, which makes nearly everything white
+        img = Image.fromarray((np.asarray(img).clip(0, 65535) / 257).astype(np.uint8))
+    return img
+
+
 def load_and_preprocess(input_path, args):
     """
     Load image, composite RGBA on white, convert to grayscale,
@@ -336,7 +350,7 @@ def load_and_preprocess(input_path, args):
     Returns: grayscale numpy array, width_mm, height_mm, scale (px per mm)
     """
     print(f"Loading image: {input_path}")
-    img = Image.open(input_path)
+    img = open_image(input_path)
 
     # Handle RGBA: composite on white background
     if img.mode == 'RGBA':

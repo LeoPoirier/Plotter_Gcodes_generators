@@ -125,8 +125,22 @@ CONVERTER_INFO = {
 # Image processing & G-code generation
 # ══════════════════════════════════════════════════════════════════════════════
 
+def open_image(path):
+    """Open an image, or stop with a clear message. 16-bit greys become 8-bit."""
+    try:
+        img = Image.open(path)
+        img.load()
+    except OSError as e:
+        print(f"ERROR: Could not read this image: {e}", file=sys.stderr)
+        sys.exit(1)
+    if img.mode.startswith('I'):
+        # Pillow would cut these at 255, which makes nearly everything white
+        img = Image.fromarray((np.asarray(img).clip(0, 65535) / 257).astype(np.uint8))
+    return img
+
+
 def load_and_prepare_image(image_path, num_lines, points_per_line):
-    img = Image.open(image_path).convert('RGBA')
+    img = open_image(image_path).convert('RGBA')
     # Transparent means paper, not black.
     img = Image.alpha_composite(Image.new('RGBA', img.size, 'white'), img).convert('L')
     img = img.filter(ImageFilter.GaussianBlur(radius=1))
