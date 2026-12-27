@@ -25,6 +25,7 @@ from Gcode_viewer_generator import parse_gcode
 
 sys.path.insert(0, str(CONVERTERS))
 from png_to_plotter_gcode import connect_hatch_lines
+from svg_artwork_to_plotter_gcode import Shape, shading
 from svg_to_plotter_gcode import (join_touching_paths, optimize_travel_order, simplify_path,
                                   travel_length)
 
@@ -453,6 +454,22 @@ class Paths(unittest.TestCase):
                          sorted(sorted(map(tuple, p)) for p in lines))
         self.assertEqual(travel_length(ordered), 9)
         self.assertEqual(optimize_travel_order([]), [])
+
+
+class Hatching(unittest.TestCase):
+    def test_no_step_across_a_narrow_notch(self):
+        """A notch between two lines: the pen steps on the other side, or lifts."""
+        right, left = [(20, 0.3), (12, 0.5), (20, 0.7)], [(0, 0.7), (8, 0.5), (0, 0.3)]
+        for on_the_left, strokes in (([], 1), (left, 2)):
+            corners = [(0, 0), (20, 0), *right, (20, 8), (0, 8), *on_the_left]
+            shape = Shape([np.array(corners, float)])
+            paths = shading(shape, spacing=2, angle=0)
+            self.assertEqual(len(paths), strokes)
+            self.assertEqual(sum(len(p) for p in paths), 8)     # four lines, all drawn
+            for path in paths:
+                middle = path[1:-1:2] * 0.75 + path[2::2] * 0.25
+                inside = np.clip(middle, (0.01, 0), (19.99, 8))
+                self.assertTrue(shape.contains(inside).all(), path)
 
 
 class AwkwardFilesTest(ConverterTest):

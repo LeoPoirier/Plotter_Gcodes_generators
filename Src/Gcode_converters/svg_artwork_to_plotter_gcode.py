@@ -246,13 +246,16 @@ def shading(shape, spacing, angle, shortest=0.05):
         y = row * spacing + 1e-7
         row += 1
         spans = [span for span in inside_at(y) if span[1] - span[0] > shortest]
-        # A link to the line before must be in the shape halfway, or very nearly.
-        halfway = inside_at(y - spacing / 2)
-        starts = [span[0] for span in halfway]
+        # A link to the line before must stay in the shape on its way, or very nearly.
+        checks = [(part, inside_at(y - part * spacing)) for part in (0.5, 0.25, 0.75)]
 
-        def stays_inside(x):
-            i = bisect.bisect_right(starts, x + slack) - 1
-            return i >= 0 and halfway[i][1] >= x - slack
+        def stays_inside(start, here):
+            for part, inside in checks:
+                x = start + (here - start) * part
+                i = bisect.bisect_right(inside, (x + slack, math.inf)) - 1
+                if i < 0 or inside[i][1] < x - slack:
+                    return False
+            return True
 
         # Both ends of every span: (this end, its number, the other end).
         ends = sorted([(x0, i, x1) for i, (x0, x1) in enumerate(spans)]
@@ -269,7 +272,7 @@ def shading(shape, spacing, angle, shortest=0.05):
                 near += [(abs(end[0] - here), backwards, end)
                          for end in ends[bisect.bisect_left(places, here - reach):
                                          bisect.bisect_right(places, here + reach)]
-                         if free[end[1]] and stays_inside((end[0] + here) / 2)]
+                         if free[end[1]] and stays_inside(end[0], here)]
             if near:
                 _, backwards, (start, i, end) = min(near)
                 if backwards:
