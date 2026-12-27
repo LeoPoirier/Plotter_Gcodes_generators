@@ -24,6 +24,8 @@ matplotlib.use("Agg")
 from Gcode_viewer_generator import parse_gcode
 
 sys.path.insert(0, str(CONVERTERS))
+from png_to_plotter_gcode import connect_hatch_lines
+from svg_artwork_to_plotter_gcode import Shape, shading
 from svg_to_plotter_gcode import (join_touching_paths, optimize_travel_order, simplify_path,
                                   travel_length)
 
@@ -54,6 +56,9 @@ class ConverterTest(unittest.TestCase):
         path = self.dir / "in.svg"
         path.write_text(text)
         return path
+
+    def lifts(self, gcode):
+        return sum(line.endswith("; Pen down") for line in gcode.splitlines())
 
     def assertBox(self, lines, x0, y0, x1, y1):
         xs = [p[0] for m in lines for p in (m["start"], m["end"])]
@@ -133,6 +138,63 @@ class Svg(ConverterTest):
             'height="100mm"><g stroke="#000" fill="none"><path d="M0 0H50"/>'
             '<path d="M50 50V0"/><path d="M50 50L100 100"/></g></svg>'), "--keep-svg-size", "true")
         self.assertEqual(text.count("; Pen down\n"), 1)
+
+
+    # A ring and two bars 1 mm apart, on 100 mm: 1 unit is 1 mm
+    FILLED = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="'
+              'M0 0H100V20H0Z M0 21H100V40H0Z '
+              'M25 75A25 25 0 0 1 75 75A25 25 0 0 1 25 75Z '
+              'M35 75A15 15 0 0 1 65 75A15 15 0 0 1 35 75Z"/></svg>')
+
+    def test_hatching_hardly_lifts_the_pen(self):
+        for angle in (0, 30, 90):
+            lines, _, text = self.plot(self.CONVERTER, self.svg(self.FILLED), "--hatch-fill",
+                                       "true", "--hatch-spacing", "1", "--hatch-angle", angle)
+            self.assertGreater(len(lines), 150)
+            self.assertLess(self.lifts(text), 20)
+            for m in lines:         # nothing across the gap or the hole of the ring
+                for t in np.linspace(0, 1, 9):
+                    x, y = (np.array(m["start"]) * (1 - t) + np.array(m["end"]) * t)[:2]
+                    self.assertFalse(79.2 < y < 79.8, m)
+                    self.assertGreater(math.hypot(x - 50, y - 25), 14.6, m)
+
+
+class ImageHatching(ConverterTest):
+    CONVERTER = "png_to_plotter_gcode.py"
+
+    def test_hardly_lifts_the_pen(self):
+        """A black ring and a bar: all the black is filled, and nothing else."""
+        y, x = np.mgrid[0:800, 0:800] / 8
+        away = np.hypot(x - 40, y - 60)
+        black = (away < 35) & (away > 15) | (y < 20)
+        picture = self.dir / "in.png"
+        Image.fromarray(np.where(black, 0, 255).astype(np.uint8)).save(picture)
+        lines, _, text = self.plot(self.CONVERTER, picture, "--edges", "false", "--blur-radius", 0)
+        self.assertGreater(len(lines), 400)
+        self.assertLess(self.lifts(text), 30)
+        drawn = np.zeros_like(black)
+        for m in lines:
+            a, b = np.array(m["start"][:2]), np.array(m["end"][:2])
+            n = int(math.dist(a, b) * 8) + 2
+            points = a + (b - a) * np.linspace(0, 1, n)[:, None]
+            column, row = (points[:, 0] * 8).astype(int), ((100 - points[:, 1]) * 8).astype(int)
+            drawn[row.clip(0, 799), column.clip(0, 799)] = True
+        far = ((away > 35.4) | (away < 14.6)) & (y > 20.4)
+        self.assertFalse((drawn & far).any())
+        self.assertGreater(drawn[black].mean(), 0.25)       # lines 0.4 mm apart
+
+    def test_every_line_is_still_drawn(self):
+        rng = np.random.default_rng(5)
+        lines = [[(x, y), (x + rng.uniform(1, 5), y)] for x in range(0, 60, 6)
+                 for y in np.arange(0, 20, 0.4)]
+        for allowed in (True, False):
+            paths = connect_hatch_lines(lines, 1.0, 0.2, lambda a, b: allowed)
+            pieces = {frozenset(pair) for p in paths for pair in zip(p[::2], p[1::2])}
+            self.assertEqual(pieces, {frozenset(line) for line in lines})
+            self.assertEqual(sum(len(p) for p in paths), 2 * len(lines))
+            steps = [math.dist(p[i], p[i + 1]) for p in paths for i in range(1, len(p) - 1, 2)]
+            self.assertLessEqual(max(steps, default=0), 1.0)
+            self.assertLess(len(paths), 150) if allowed else self.assertEqual(len(paths), 500)
 
 
 class SvgArtwork(ConverterTest):
@@ -392,6 +454,22 @@ class Paths(unittest.TestCase):
                          sorted(sorted(map(tuple, p)) for p in lines))
         self.assertEqual(travel_length(ordered), 9)
         self.assertEqual(optimize_travel_order([]), [])
+
+
+class Hatching(unittest.TestCase):
+    def test_no_step_across_a_narrow_notch(self):
+        """A notch between two lines: the pen steps on the other side, or lifts."""
+        right, left = [(20, 0.3), (12, 0.5), (20, 0.7)], [(0, 0.7), (8, 0.5), (0, 0.3)]
+        for on_the_left, strokes in (([], 1), (left, 2)):
+            corners = [(0, 0), (20, 0), *right, (20, 8), (0, 8), *on_the_left]
+            shape = Shape([np.array(corners, float)])
+            paths = shading(shape, spacing=2, angle=0)
+            self.assertEqual(len(paths), strokes)
+            self.assertEqual(sum(len(p) for p in paths), 8)     # four lines, all drawn
+            for path in paths:
+                middle = path[1:-1:2] * 0.75 + path[2::2] * 0.25
+                inside = np.clip(middle, (0.01, 0), (19.99, 8))
+                self.assertTrue(shape.contains(inside).all(), path)
 
 
 class AwkwardFilesTest(ConverterTest):
