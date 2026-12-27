@@ -603,7 +603,66 @@ def generate_hatch_paths(gray, args, width_mm, height_mm, px_per_mm):
         cross_count = len(paths) - primary_count
         print(f"  Crosshatch: {cross_count} segments at {cross_angle} deg")
 
-    print(f"  Total hatch segments: {len(paths)}")
+    def stays_dark(a, b):
+        """Is the straight step from a to b on dark parts only?"""
+        n = max(int(math.dist(a, b) * px_per_mm), 1) + 1
+        x_px = (np.linspace(a[0], b[0], n) * px_per_mm).astype(int)
+        y_px = ((height_mm - np.linspace(a[1], b[1], n)) * px_per_mm).astype(int)
+        return (gray[y_px.clip(0, img_h - 1), x_px.clip(0, img_w - 1)]
+                < args.hatch_threshold).all()
+
+    linked = connect_hatch_lines(paths, 2.5 * args.hatch_spacing_min, 2 / px_per_mm, stays_dark)
+    print(f"  Total hatch segments: {len(paths)}, in {len(linked)} pen strokes")
+    return linked
+
+
+def connect_hatch_lines(lines, reach, border, stays_dark):
+    """
+    At the end of a line, step to the end of a neighbour instead of lifting the
+    pen: the nearest one within `reach` where stays_dark(from, to) is true. That
+    is checked a little inside the lines, because the `border` itself is jagged.
+
+    lines: list of [start, end]. Returns fewer, longer paths with all of them.
+    """
+    def inner(point, other):
+        t = min(border / max(math.dist(point, other), 1e-9), 0.5)
+        return tuple(p + (q - p) * t for p, q in zip(point, other))
+
+    def square(point):
+        return int(point[0] // reach), int(point[1] // reach)
+
+    ends = {}                       # square of the page -> the line ends in it
+    for i, line in enumerate(lines):
+        for end in (0, 1):
+            ends.setdefault(square(line[end]), []).append((i, end))
+    used = [False] * len(lines)
+
+    def neighbour(before, here):
+        column, row = square(here)
+        near = [(math.dist(here, lines[i][end]), i, end)
+                for x in (column - 1, column, column + 1)
+                for y in (row - 1, row, row + 1)
+                for i, end in ends.get((x, y), ()) if not used[i]]
+        for away, i, end in sorted(near):
+            if away > reach:
+                return None
+            if stays_dark(inner(here, before), inner(lines[i][end], lines[i][1 - end])):
+                return i, end
+        return None
+
+    paths = []
+    for i, line in enumerate(lines):
+        if used[i]:
+            continue
+        used[i] = True
+        path = list(line)
+        for _ in range(2):          # grow at the end, then at the start
+            while (found := neighbour(path[-2], path[-1])) is not None:
+                j, end = found
+                used[j] = True
+                path += [lines[j][end], lines[j][1 - end]]
+            path.reverse()
+        paths.append(path)
     return paths
 
 

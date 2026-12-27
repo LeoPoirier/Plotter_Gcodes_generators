@@ -12,6 +12,7 @@ Usage:
 """
 
 import argparse
+import bisect
 import json
 import math
 import os
@@ -207,7 +208,7 @@ def dashed(path, dashes, offset):
     return pieces
 
 
-def shading(shape, spacing, angle):
+def shading(shape, spacing, angle, shortest=0.05):
     """Parallel lines that fill a shape, linked at the border where possible."""
     if not len(shape.edges):
         return []
@@ -215,12 +216,9 @@ def shading(shape, spacing, angle):
     turn = np.array([[c, -s], [s, c]])      # points @ turn: the lines become horizontal
     turned = Shape([p @ turn for p in shape.polygons], shape.even_odd)
     a, b = turned.edges[:, 0], turned.edges[:, 1]
-    chains, open_chains = [], []
-    # The same grid for the whole drawing, so that neighbours match.
-    row = math.ceil(turned.low[1] / spacing)
-    while row * spacing < turned.high[1]:
-        y = row * spacing + 1e-7
-        row += 1
+
+    def inside_at(y):
+        """The parts of a horizontal line that are in the shape: [(from x, to x), ...]"""
         cut = (a[:, 1] <= y) != (b[:, 1] <= y)
         x = a[cut, 0] + (y - a[cut, 1]) * (b[cut, 0] - a[cut, 0]) / (b[cut, 1] - a[cut, 1])
         order = np.argsort(x)
@@ -230,40 +228,62 @@ def shading(shape, spacing, angle):
         else:
             inside = np.cumsum(np.where(a[cut, 1] <= y, 1, -1)[order]) != 0
         spans, first = [], None
-        for value, still_in in zip(x, inside):
+        for value, still_in in zip(x.tolist(), inside.tolist()):
             if first is None and still_in:
                 first = value
             elif first is not None and not still_in:
-                if value - first > 0.05:
-                    spans.append((first, value))
+                spans.append((first, value))
                 first = None
+        return spans
+
+    chains, open_chains = [], []
+    # How far along the border the next line may start: enough for a border that
+    # makes 20 degrees with the lines.
+    reach, slack = 2.8 * spacing, 0.15 * spacing
+    # The same grid for the whole drawing, so that neighbours match.
+    row = math.ceil(turned.low[1] / spacing)
+    while row * spacing < turned.high[1]:
+        y = row * spacing + 1e-7
+        row += 1
+        spans = [span for span in inside_at(y) if span[1] - span[0] > shortest]
+        # A link to the line before must be in the shape halfway, or very nearly.
+        halfway = inside_at(y - spacing / 2)
+        starts = [span[0] for span in halfway]
+
+        def stays_inside(x):
+            i = bisect.bisect_right(starts, x + slack) - 1
+            return i >= 0 and halfway[i][1] >= x - slack
+
+        # Both ends of every span: (this end, its number, the other end).
+        ends = sorted([(x0, i, x1) for i, (x0, x1) in enumerate(spans)]
+                      + [(x1, i, x0) for i, (x0, x1) in enumerate(spans)])
+        places = [end[0] for end in ends]
+        free = [True] * len(spans)
         still_open = []
         for chain in open_chains:           # carry on from the line before
-            here = chain[-1]
-            best = None
-            for span in spans:
-                for start, end in (span, span[::-1]):
-                    away = math.hypot(start - here[0], y - here[1])
-                    if away <= 2 * spacing and (best is None or away < best[0]):
-                        best = (away, span, start, end)
-            if best:
-                middle = np.array([[(best[2] + here[0]) / 2, y - spacing / 2]])
-                if turned.contains(middle)[0] or border_distance(turned, middle[0]) < 0.15 * spacing:
-                    spans.remove(best[1])
-                    chain += [(best[2], y), (best[3], y)]
-                    still_open.append(chain)
-        for x0, x1 in spans:
-            chain = [(x0, y), (x1, y)]
-            chains.append(chain)
-            still_open.append(chain)
+            near = []
+            for backwards in (False, True):
+                if backwards and len(chain) > 2:
+                    break                   # only a single line can still turn around
+                here = chain[0 if backwards else -1][0]
+                near += [(abs(end[0] - here), backwards, end)
+                         for end in ends[bisect.bisect_left(places, here - reach):
+                                         bisect.bisect_right(places, here + reach)]
+                         if free[end[1]] and stays_inside((end[0] + here) / 2)]
+            if near:
+                _, backwards, (start, i, end) = min(near)
+                if backwards:
+                    chain.reverse()
+                free[i] = False
+                chain += [(start, y), (end, y)]
+                still_open.append(chain)
+        for (x0, x1), is_free in zip(spans, free):
+            if is_free:
+                chain = [(x0, y), (x1, y)]
+                chains.append(chain)
+                still_open.append(chain)
         open_chains = still_open
     return [np.array(chain) @ turn.T for chain in chains]
-
-
-def border_distance(shape, point):
-    a, ab = shape.edges[:, 0], shape.edges[:, 1] - shape.edges[:, 0]
-    t = np.clip(((point - a) * ab).sum(1) / (ab ** 2).sum(1), 0, 1)
-    return np.hypot(*(a + t[:, None] * ab - point).T).min()
 
 
 # ===================================================================

@@ -34,7 +34,7 @@ Choose a converter, choose a file, press **Generate G-code**, then look at the r
 
 Millimetres, absolute positions. A file starts with `G28` (home), and ends at X0 Y0 with the motors off (`M18`). The pen moves up and down with Z: set *Pen Up Z* and *Pen Down Z* for your plotter. S-Pattern is the exception, it never moves Z: put the pen down yourself.
 
-**Plots taking longer than expected?** Many plotters need a moment for every move, however short. Raise *Simplify Tolerance* to make fewer of them.
+**Plots taking longer than expected?** Many plotters need a moment for every move, however short. Raise *Simplify Tolerance* to make fewer of them. Lifting the pen takes even longer, so hatching is drawn in long strokes: at the border the pen steps to the next line.
 
 ## Add a converter
 

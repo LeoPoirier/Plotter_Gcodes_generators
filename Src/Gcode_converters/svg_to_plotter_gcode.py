@@ -783,126 +783,6 @@ def _parse_svg_path_to_polygons(d_attr, tolerance=0.5):
     return polygons
 
 
-def _line_polygon_intersections(line_y, polygon):
-    """Find all x-coordinates where a horizontal line at y=line_y
-    intersects the polygon edges. Returns sorted list of x values."""
-    intersections = []
-    n = len(polygon)
-    for i in range(n):
-        p1 = polygon[i]
-        p2 = polygon[(i + 1) % n]
-        y1, y2 = p1[1], p2[1]
-        # Skip horizontal edges
-        if y1 == y2:
-            continue
-        # Check if line_y is within this edge's y range
-        if (y1 <= line_y < y2) or (y2 <= line_y < y1):
-            # Linear interpolation for x at line_y
-            t = (line_y - y1) / (y2 - y1)
-            x = p1[0] + t * (p2[0] - p1[0])
-            intersections.append(x)
-    intersections.sort()
-    return intersections
-
-
-def generate_hatch_lines(polygons, spacing, angle_deg, bounds=None, min_segment_length=0.0):
-    """Generate hatch fill lines for a list of polygons.
-
-    Args:
-        polygons: list of polygons, each polygon is list of (x,y) tuples
-        spacing: distance between hatch lines in SVG user units
-        angle_deg: angle of hatch lines in degrees
-        min_segment_length: discard generated segments shorter than this
-            (in SVG user units). Raising this skips hatching thin shapes,
-            since a hatch line crossing a thin stroke produces a short segment.
-
-    Returns:
-        list of line segments [(x1,y1,x2,y2), ...]
-    """
-    import math
-
-    if not polygons:
-        return []
-
-    angle_rad = math.radians(angle_deg)
-    cos_a = math.cos(angle_rad)
-    sin_a = math.sin(angle_rad)
-
-    # Rotate all polygons so hatch lines become horizontal
-    def rotate(x, y):
-        return (x*cos_a + y*sin_a, -x*sin_a + y*cos_a)
-
-    def unrotate(x, y):
-        return (x*cos_a - y*sin_a, x*sin_a + y*cos_a)
-
-    rotated_polygons = []
-    all_y = []
-    for poly in polygons:
-        rp = [rotate(p[0], p[1]) for p in poly]
-        rotated_polygons.append(rp)
-        for p in rp:
-            all_y.append(p[1])
-
-    if not all_y:
-        return []
-
-    y_min = min(all_y)
-    y_max = max(all_y)
-
-    # Generate horizontal scan lines in rotated space
-    hatch_segments = []
-    min_len = max(0.01, min_segment_length)
-    y = y_min + spacing / 2.0
-    line_idx = 0
-    while y < y_max:
-        # Collect intersections from all polygons
-        all_intersections = []
-        for rpoly in rotated_polygons:
-            xs = _line_polygon_intersections(y, rpoly)
-            all_intersections.extend(xs)
-        all_intersections.sort()
-
-        # Pair up intersections (enter/exit)
-        for j in range(0, len(all_intersections) - 1, 2):
-            x1 = all_intersections[j]
-            x2 = all_intersections[j + 1]
-            if abs(x2 - x1) > min_len:  # Skip degenerate/too-short segments
-                # Alternate direction for zigzag (reduces travel)
-                if line_idx % 2 == 0:
-                    p1 = unrotate(x1, y)
-                    p2 = unrotate(x2, y)
-                else:
-                    p1 = unrotate(x2, y)
-                    p2 = unrotate(x1, y)
-                hatch_segments.append((p1[0], p1[1], p2[0], p2[1]))
-
-        y += spacing
-        line_idx += 1
-
-    return hatch_segments
-
-
-def _segments_to_svg_path(segments):
-    """Convert a list of (x1,y1,x2,y2) segments into an SVG path d attribute.
-    Groups consecutive segments that share endpoints to minimise pen lifts."""
-    if not segments:
-        return ""
-
-    # Build path string - each segment is M x1 y1 L x2 y2
-    # But try to chain segments that connect end-to-start
-    parts = []
-    prev_end = None
-    for (x1, y1, x2, y2) in segments:
-        if prev_end and abs(x1 - prev_end[0]) < 0.01 and abs(y1 - prev_end[1]) < 0.01:
-            # Continue from previous endpoint
-            parts.append(f"L {x2:.4f} {y2:.4f}")
-        else:
-            parts.append(f"M {x1:.4f} {y1:.4f} L {x2:.4f} {y2:.4f}")
-        prev_end = (x2, y2)
-
-    return " ".join(parts)
-
-
 def apply_hatch_fill(svg_path, tmp_dir, spacing, angle_deg, crosshatch=False, tolerance=0.5,
                       min_segment_length=0.0):
     """Apply hatch fill to all closed paths in an SVG file.
@@ -965,24 +845,22 @@ def apply_hatch_fill(svg_path, tmp_dir, spacing, angle_deg, crosshatch=False, to
 
     print(f"  Found {len(all_polygons)} closed subpath(s) to hatch")
 
-    # Generate hatch lines
-    segments = generate_hatch_lines(all_polygons, spacing, angle_deg,
-                                     min_segment_length=min_segment_length)
+    # Lines next to each other are linked at the border: no pen lift in between
+    from svg_artwork_to_plotter_gcode import Shape, shading
+    shape = Shape([np.array(p, dtype=float) for p in all_polygons], even_odd=True)
+    lines = []
+    for angle in (angle_deg, angle_deg + 90.0) if crosshatch else (angle_deg,):
+        lines += shading(shape, spacing, angle, shortest=max(0.01, min_segment_length))
+    print(f"  Generated {sum(len(line) // 2 for line in lines)} hatch lines "
+          f"in {len(lines)} pen stroke(s){' (crosshatch)' if crosshatch else ''}")
 
-    if crosshatch:
-        segments2 = generate_hatch_lines(all_polygons, spacing, angle_deg + 90.0,
-                                          min_segment_length=min_segment_length)
-        segments.extend(segments2)
-        print(f"  Generated {len(segments)} hatch segments (crosshatch)")
-    else:
-        print(f"  Generated {len(segments)} hatch segments")
-
-    if not segments:
+    if not lines:
         print("  No hatch segments generated (shapes may be too small)")
         return svg_path
 
     # Create SVG path element for the hatch lines
-    hatch_d = _segments_to_svg_path(segments)
+    hatch_d = " ".join("M " + " L ".join(f"{x:.4f} {y:.4f}" for x, y in line)
+                       for line in lines)
     hatch_elem = ET.SubElement(root, f'{svg_ns}path')
     hatch_elem.set('d', hatch_d)
     hatch_elem.set('stroke', '#000000')
